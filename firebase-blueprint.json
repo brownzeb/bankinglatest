@@ -1,0 +1,121 @@
+{
+  "entities": {
+    "DemoUserSync": {
+      "title": "DemoUserSync",
+      "description": "Authenticated user synchronization record for Firebase-linked sessions.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["CUSTOMER"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "DemoProfilePref": {
+      "title": "DemoProfilePref",
+      "description": "User workspace UI preferences synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "preferredCurrency": {
+          "type": "string",
+          "enum": ["EUR"]
+        },
+        "balanceHidden": {
+          "type": "boolean"
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "preferredCurrency", "balanceHidden", "theme", "createdAt", "updatedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Explicitly provisioned Firebase admin identity marker.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "grantedAt"]
+    },
+    "HealthPing": {
+      "title": "HealthPing",
+      "description": "Read-only connection verification document.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "maxLength": 32
+        }
+      },
+      "required": ["status"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/DemoUserSync" },
+      "description": "Owner-only user synchronization document."
+    },
+    "/demoProfiles/{profileId}": {
+      "schema": { "$ref": "#/entities/DemoProfilePref" },
+      "description": "Owner-only synced preference document."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Admin directory marker (read-only to owner/admin, no client self-promotion)."
+    },
+    "/test/{docId}": {
+      "schema": { "$ref": "#/entities/HealthPing" },
+      "description": "Connection health check target."
+    }
+  }
+}

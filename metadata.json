@@ -1,0 +1,6 @@
+{
+  "name": "Nivelle — Everyday Banking",
+  "description": "Everyday banking platform with French FR76 IBANs, payment cards, real-time spending controls, and role-based operations management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
