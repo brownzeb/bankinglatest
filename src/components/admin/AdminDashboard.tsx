@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -6,14 +6,14 @@ import {
   Clock,
   Download,
   FileText,
-  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageSquare,
+  Plus,
   Search,
   Settings,
   ShieldCheck,
-  SlidersHorizontal,
   Trash2,
   UserCog,
   Users,
@@ -23,12 +23,30 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
+  adminAdjustCustomerBalance,
+  adminCreateCustomer,
+  adminDeleteCustomerRecord,
+  adminEditCustomerAndBalance,
+  adminProcessTransactionAction,
+  adminUpdateCustomerStatus,
+  adminUpsertAdminRecord,
+  resolveAdminRecord,
+  seedInitialDatabaseOnce,
+  subscribeAllAdmins,
+  subscribeAllAuditLogs,
+  subscribeAllContactMessages,
+  subscribeAllCustomers,
+  subscribeAllTransactions,
+} from '../../lib/firestoreService';
+import {
+  AccountStatus,
+  AdminRecord,
   AdminStats,
   AuditLogEntry,
-  AuthUser,
-  CustomerOverviewRow,
-  DemoTransaction,
-  UserRole,
+  BankTransaction,
+  CardTier,
+  ContactMessageRecord,
+  CustomerAccount,
 } from '../../types/banking';
 import { ConfirmDialog, formatEuros } from '../ui/ConfirmDialog';
 
@@ -45,19 +63,31 @@ type AdminTab =
   | 'audit'
   | 'settings';
 
+function sanitizeCsvCell(val: unknown): string {
+  const s = String(val ?? '');
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
 export function AdminDashboard() {
-  const { adminToken, adminUser, setAdminSession, navigate, apiFetch, pushToast } = useApp();
+  const {
+    authReady,
+    firebaseUser,
+    adminRecord,
+    setAdminRecord,
+    signOutAll,
+    navigate,
+    pushToast,
+  } = useApp();
+
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  const [stats, setStats] = useState<AdminStats | null>(null);
-  const [customers, setCustomers] = useState<CustomerOverviewRow[]>([]);
-  const [transactions, setTransactions] = useState<DemoTransaction[]>([]);
-  const [adminUsers, setAdminUsers] = useState<AuthUser[]>([]);
+  const [customers, setCustomers] = useState<CustomerAccount[]>([]);
+  const [transactions, setTransactions] = useState<BankTransaction[]>([]);
+  const [adminUsers, setAdminUsers] = useState<AdminRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
-  const [activeSessions, setActiveSessions] = useState<
-    { id: number; label: string; createdAt: string; expiresAt: string; isCurrent: boolean }[]
-  >([]);
+  const [contactMessages, setContactMessages] = useState<ContactMessageRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Filters
@@ -68,55 +98,63 @@ export function AdminDashboard() {
   const [txStatusFilter, setTxStatusFilter] = useState('ALL');
   const [auditSearch, setAuditSearch] = useState('');
 
-  // Selected customer drawer
-  const [selectedCustomer, setSelectedCustomer] = useState<{
-    customer: CustomerOverviewRow;
-    transactions: DemoTransaction[];
-    activityLogs: AuditLogEntry[];
-  } | null>(null);
-  const [editProfileModal, setEditProfileModal] = useState<CustomerOverviewRow | null>(null);
+  // Selected customer drawer (reactive via ID)
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+
+  // Create customer modal
+  const [newCustomerModal, setNewCustomerModal] = useState(false);
+  const [newCustomerForm, setNewCustomerForm] = useState({
+    firstName: '',
+    lastName: '',
+    email: '',
+    phone: '+33 6 ',
+    balanceEuros: '0.00',
+    cardTier: 'CLASSIC' as CardTier,
+    addressLine: '18 Rue de Rivoli',
+    postalCode: '75004',
+    city: 'Paris',
+  });
+
+  // Edit Customer Profile & Balance modal
+  const [editProfileModal, setEditProfileModal] = useState<CustomerAccount | null>(null);
   const [editForm, setEditForm] = useState({
     firstName: '',
     lastName: '',
+    email: '',
     phone: '',
+    balanceEuros: '0.00',
+    status: 'ACTIVE' as AccountStatus,
+    cardTier: 'CLASSIC' as CardTier,
     addressLine: '',
     city: '',
     postalCode: '',
   });
 
-  // Simulated balance adjustment modal
-  const [adjustAccount, setAdjustAccount] = useState<CustomerOverviewRow | null>(null);
+  // Balance delta adjustment modal
+  const [adjustAccount, setAdjustAccount] = useState<CustomerAccount | null>(null);
   const [adjustDelta, setAdjustDelta] = useState('100');
   const [adjustReason, setAdjustReason] = useState('');
 
   // Selected transaction modal
-  const [selectedTx, setSelectedTx] = useState<DemoTransaction | null>(null);
+  const [selectedTx, setSelectedTx] = useState<BankTransaction | null>(null);
 
   // Admin creation/edit modals
   const [newAdminModal, setNewAdminModal] = useState(false);
   const [newAdminForm, setNewAdminForm] = useState({
+    uid: '',
     firstName: '',
     lastName: '',
     email: '',
-    role: 'TRANSACTION_ADMIN' as UserRole,
-    password: '',
+    role: 'TRANSACTION_ADMIN' as AdminRecord['role'],
   });
-  const [editAdminTarget, setEditAdminTarget] = useState<AuthUser | null>(null);
+  const [editAdminTarget, setEditAdminTarget] = useState<AdminRecord | null>(null);
   const [editAdminForm, setEditAdminForm] = useState({
     firstName: '',
     lastName: '',
     email: '',
-    role: 'TRANSACTION_ADMIN' as UserRole,
+    role: 'TRANSACTION_ADMIN' as AdminRecord['role'],
     isActive: true,
   });
-
-  // Own security / password settings
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [logoutOtherSessionsOnChange, setLogoutOtherSessionsOnChange] = useState(true);
-  const [savingPassword, setSavingPassword] = useState(false);
-  const [passwordBanner, setPasswordBanner] = useState('');
 
   // Confirmation modal state
   const [confirmState, setConfirmState] = useState<{
@@ -130,88 +168,215 @@ export function AdminDashboard() {
     onConfirm: (note?: string) => Promise<void>;
   } | null>(null);
 
-  const isSuperAdmin = adminUser?.role === 'SUPER_ADMIN';
-  const canApproveTx = adminUser?.role === 'SUPER_ADMIN' || adminUser?.role === 'TRANSACTION_ADMIN';
-  const canEditCustomer = adminUser?.role === 'SUPER_ADMIN' || adminUser?.role === 'SUPPORT_ADMIN';
-
-  const loadAllData = useCallback(async () => {
-    if (!adminToken || !adminUser) return;
-    setLoading(true);
-    try {
-      const [sRes, cRes, tRes, sessRes] = await Promise.all([
-        apiFetch<AdminStats>('/api/admin/stats', { token: adminToken }),
-        apiFetch<{ customers: CustomerOverviewRow[] }>('/api/admin/customers', { token: adminToken }),
-        apiFetch<{ transactions: DemoTransaction[] }>('/api/admin/transactions', { token: adminToken }),
-        apiFetch<{ sessions: any[] }>('/api/admin/security/sessions', { token: adminToken }),
-      ]);
-      setStats(sRes);
-      setCustomers(cRes.customers);
-      setTransactions(tRes.transactions);
-      setActiveSessions(sessRes.sessions);
-
-      if (adminUser.role === 'SUPER_ADMIN') {
-        const [uRes, aRes] = await Promise.all([
-          apiFetch<{ admins: AuthUser[] }>('/api/admin/users', { token: adminToken }),
-          apiFetch<{ logs: AuditLogEntry[] }>('/api/admin/audit-logs', { token: adminToken }),
-        ]);
-        setAdminUsers(uRes.admins);
-        setAuditLogs(aRes.logs);
-      }
-    } catch (err: any) {
-      pushToast('error', err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [adminToken, adminUser, apiFetch, pushToast]);
-
+  // Resolve Firebase Admin access & guard route
   useEffect(() => {
-    if (!adminToken || !adminUser) {
+    if (!authReady) return;
+    if (!firebaseUser) {
       navigate('/admin/login');
       return;
     }
-    loadAllData();
-  }, [adminToken, adminUser, navigate, loadAllData]);
+    if (adminRecord) return;
+
+    let cancelled = false;
+    resolveAdminRecord(firebaseUser)
+      .then((rec) => {
+        if (cancelled) return;
+        if (!rec) {
+          pushToast('error', 'Your Google account does not have active Nickel admin privileges.');
+          navigate('/admin/login');
+        } else {
+          setAdminRecord(rec);
+        }
+      })
+      .catch((err: any) => {
+        if (!cancelled) {
+          pushToast('error', err.message || 'Failed to verify administrator privileges.');
+          navigate('/admin/login');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, firebaseUser, adminRecord, setAdminRecord, navigate, pushToast]);
+
+  // Real-time Firestore subscriptions for Admin Console
+  useEffect(() => {
+    if (!adminRecord) return;
+    let active = true;
+
+    seedInitialDatabaseOnce(adminRecord).catch((err) => {
+      if (active) pushToast('error', err.message || 'Initial database sync warning.');
+    });
+
+    const unsubCustomers = subscribeAllCustomers((rows) => {
+      if (!active) return;
+      setCustomers(rows);
+      setLoading(false);
+    });
+
+    const unsubTxs = subscribeAllTransactions((rows) => {
+      if (!active) return;
+      setTransactions(rows);
+    });
+
+    let unsubAudit: (() => void) | undefined;
+    let unsubAdmins: (() => void) | undefined;
+    let unsubContacts: (() => void) | undefined;
+
+    if (adminRecord.role === 'SUPER_ADMIN') {
+      unsubAudit = subscribeAllAuditLogs((rows) => {
+        if (active) setAuditLogs(rows);
+      });
+      unsubAdmins = subscribeAllAdmins((rows) => {
+        if (active) setAdminUsers(rows);
+      });
+      unsubContacts = subscribeAllContactMessages((rows) => {
+        if (active) setContactMessages(rows);
+      });
+    }
+
+    return () => {
+      active = false;
+      unsubCustomers();
+      unsubTxs();
+      if (unsubAudit) unsubAudit();
+      if (unsubAdmins) unsubAdmins();
+      if (unsubContacts) unsubContacts();
+    };
+  }, [adminRecord, pushToast]);
+
+  const isSuperAdmin = adminRecord?.role === 'SUPER_ADMIN';
+  const canApproveTx =
+    adminRecord?.role === 'SUPER_ADMIN' || adminRecord?.role === 'TRANSACTION_ADMIN';
+  const canEditCustomer =
+    adminRecord?.role === 'SUPER_ADMIN' || adminRecord?.role === 'SUPPORT_ADMIN';
+
+  // Derive real-time KPI statistics from Firestore collections
+  const stats: AdminStats = useMemo(() => {
+    const activeAccounts = customers.filter((c) => c.status === 'ACTIVE').length;
+    const suspendedAccounts = customers.filter((c) => c.status === 'SUSPENDED').length;
+    const closedAccounts = customers.filter((c) => c.status === 'CLOSED').length;
+    const totalBalanceCents = customers.reduce((sum, c) => sum + c.balanceCents, 0);
+
+    const approvedTxs = transactions.filter((t) => t.status === 'APPROVED');
+    const totalDepositsCents = approvedTxs
+      .filter((t) => t.type === 'DEPOSIT')
+      .reduce((sum, t) => sum + t.amountCents, 0);
+    const totalWithdrawalsCents = approvedTxs
+      .filter((t) => ['WITHDRAWAL', 'CARD_PAYMENT', 'SEPA_TRANSFER'].includes(t.type))
+      .reduce((sum, t) => sum + t.amountCents, 0);
+
+    const monthlyMap = new Map<string, { depositsCents: number; withdrawalsCents: number }>();
+    approvedTxs.forEach((t) => {
+      const month = (t.createdAt || new Date().toISOString()).slice(0, 7);
+      const entry = monthlyMap.get(month) || { depositsCents: 0, withdrawalsCents: 0 };
+      if (t.type === 'DEPOSIT') {
+        entry.depositsCents += t.amountCents;
+      } else if (['WITHDRAWAL', 'CARD_PAYMENT', 'SEPA_TRANSFER'].includes(t.type)) {
+        entry.withdrawalsCents += t.amountCents;
+      }
+      monthlyMap.set(month, entry);
+    });
+
+    const monthlyFlow = Array.from(monthlyMap.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .slice(-6)
+      .map(([month, v]) => ({ month, ...v }));
+
+    return {
+      totalCustomers: customers.length,
+      activeAccounts,
+      suspendedAccounts,
+      closedAccounts,
+      totalDepositsCents,
+      totalWithdrawalsCents,
+      pendingTransactions: transactions.filter((t) => t.status === 'PENDING').length,
+      approvedTransactions: approvedTxs.length,
+      rejectedTransactions: transactions.filter((t) => t.status === 'REJECTED').length,
+      cancelledTransactions: transactions.filter((t) => t.status === 'CANCELLED').length,
+      totalBalanceCents,
+      monthlyFlow,
+      recentActivities: auditLogs.slice(0, 8),
+    };
+  }, [customers, transactions, auditLogs]);
+
+  const customerById = useMemo(() => {
+    const map = new Map<string, CustomerAccount>();
+    customers.forEach((c) => map.set(c.id, c));
+    return map;
+  }, [customers]);
+
+  const selectedCustomerDrawer = useMemo(() => {
+    if (!selectedCustomerId) return null;
+    const customer = customerById.get(selectedCustomerId);
+    if (!customer) return null;
+    return {
+      customer,
+      transactions: transactions.filter((t) => t.customerId === customer.id),
+      activityLogs: auditLogs.filter(
+        (l) => l.targetId === customer.accountNumber || l.targetId === customer.id
+      ),
+    };
+  }, [selectedCustomerId, customerById, transactions, auditLogs]);
 
   const handleLogout = async () => {
-    if (adminToken) {
-      await apiFetch('/api/auth/logout', { method: 'POST', token: adminToken }).catch(() => {});
-    }
-    setAdminSession(null, null);
+    await signOutAll();
     navigate('/admin/login');
   };
 
-  const openCustomerProfile = async (userId: number) => {
-    try {
-      const data = await apiFetch<{
-        customer: CustomerOverviewRow;
-        transactions: DemoTransaction[];
-        activityLogs: AuditLogEntry[];
-      }>(`/api/admin/customers/${userId}`, { token: adminToken });
-      setSelectedCustomer(data);
-    } catch (err: any) {
-      pushToast('error', err.message);
-    }
+  const openEditModal = (c: CustomerAccount) => {
+    setEditProfileModal(c);
+    setEditForm({
+      firstName: c.firstName,
+      lastName: c.lastName,
+      email: c.email,
+      phone: c.phone,
+      balanceEuros: (c.balanceCents / 100).toFixed(2),
+      status: c.status,
+      cardTier: c.cardTier,
+      addressLine: c.addressLine,
+      city: c.city,
+      postalCode: c.postalCode,
+    });
   };
 
-  const handleExportCsv = async () => {
-    try {
-      const csvText = await apiFetch<string>('/api/admin/transactions/export', {
-        token: adminToken,
-      });
-      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'nickel-transactions.csv';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      pushToast('success', 'CSV exported and logged in audit trail.');
-      await loadAllData();
-    } catch (err: any) {
-      pushToast('error', err.message);
-    }
+  const handleExportCsv = () => {
+    const headers = [
+      'txCode',
+      'accountNumber',
+      'customerName',
+      'type',
+      'category',
+      'amountEur',
+      'status',
+      'description',
+      'createdAt',
+    ];
+    const rows = transactions.map((t) =>
+      [
+        sanitizeCsvCell(t.txCode),
+        sanitizeCsvCell(t.accountNumber),
+        sanitizeCsvCell(t.customerName),
+        sanitizeCsvCell(t.type),
+        sanitizeCsvCell(t.category),
+        sanitizeCsvCell((t.amountCents / 100).toFixed(2)),
+        sanitizeCsvCell(t.status),
+        sanitizeCsvCell(t.description),
+        sanitizeCsvCell(t.createdAt),
+      ].join(',')
+    );
+    const csvText = [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'nickel-transactions.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    pushToast('success', 'CSV exported from live Firestore ledger.');
   };
 
   const askConfirm = (cfg: {
@@ -235,9 +400,8 @@ export function AdminDashboard() {
         try {
           await cfg.action(note);
           setConfirmState(null);
-          await loadAllData();
         } catch (err: any) {
-          pushToast('error', err.message);
+          pushToast('error', err.message || 'Operation failed.');
           setConfirmState((prev) => (prev ? { ...prev, busy: false } : null));
         }
       },
@@ -251,7 +415,8 @@ export function AdminDashboard() {
       return (
         `${c.firstName} ${c.lastName}`.toLowerCase().includes(q) ||
         c.email.toLowerCase().includes(q) ||
-        c.demoAccountId.toLowerCase().includes(q)
+        c.accountNumber.toLowerCase().includes(q) ||
+        c.iban.toLowerCase().includes(q)
       );
     }
     return true;
@@ -265,7 +430,7 @@ export function AdminDashboard() {
       return (
         t.txCode.toLowerCase().includes(q) ||
         t.customerName.toLowerCase().includes(q) ||
-        t.demoAccountId.toLowerCase().includes(q) ||
+        t.accountNumber.toLowerCase().includes(q) ||
         t.description.toLowerCase().includes(q)
       );
     }
@@ -302,37 +467,13 @@ export function AdminDashboard() {
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
-  const handleOwnPasswordChange = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingPassword(true);
-    setPasswordBanner('');
-    try {
-      const res = await apiFetch<{ message: string; revokedOtherSessions: number }>(
-        '/api/admin/security/change-password',
-        {
-          method: 'POST',
-          token: adminToken,
-          body: JSON.stringify({
-            currentPassword,
-            newPassword,
-            confirmPassword,
-            logoutOtherSessions: logoutOtherSessionsOnChange,
-          }),
-        }
-      );
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      const msg = `${res.message} (${res.revokedOtherSessions} other active session(s) signed out.)`;
-      setPasswordBanner(msg);
-      pushToast('success', msg);
-      await loadAllData();
-    } catch (err: any) {
-      pushToast('error', err.message);
-    } finally {
-      setSavingPassword(false);
-    }
-  };
+  if (!authReady || !adminRecord) {
+    return (
+      <div className="min-h-screen bg-stone-50 flex items-center justify-center p-6">
+        <div className="text-sm text-neutral-600">Connecting to Nickel Admin Console...</div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex bg-stone-50 text-neutral-950">
@@ -396,9 +537,9 @@ export function AdminDashboard() {
             />
             <div className="min-w-0">
               <div className="text-xs font-semibold text-white truncate">
-                {adminUser?.firstName} {adminUser?.lastName}
+                {adminRecord.firstName} {adminRecord.lastName}
               </div>
-              <div className="text-[11px] font-mono text-[#FFE000] truncate">{adminUser?.role}</div>
+              <div className="text-[11px] font-mono text-[#FFE000] truncate">{adminRecord.role}</div>
             </div>
           </div>
           <button
@@ -407,7 +548,7 @@ export function AdminDashboard() {
             className="w-full flex items-center justify-center gap-2 py-2 rounded-lg border border-neutral-700 text-xs font-semibold text-neutral-200 hover:bg-neutral-800"
           >
             <LogOut className="h-3.5 w-3.5" />
-            <span>Logout</span>
+            <span>Sign Out</span>
           </button>
         </div>
       </aside>
@@ -429,20 +570,11 @@ export function AdminDashboard() {
                 {activeTab === 'approvals' ? 'Pending Approvals' : activeTab.replace('_', ' ')}
               </h1>
               <div className="text-xs text-neutral-500">
-                Nickel Operations &amp; Compliance · {adminUser?.email}
+                Nickel Operations · Real-Time Firestore · {adminRecord.email}
               </div>
             </div>
           </div>
           <div className="flex items-center gap-3">
-            {adminUser?.mustChangePassword && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('settings')}
-                className="px-3 py-1.5 rounded-lg bg-amber-100 text-amber-900 text-xs font-semibold"
-              >
-                Action: Change Initial Password
-              </button>
-            )}
             <button
               type="button"
               onClick={() => navigate('/')}
@@ -454,7 +586,7 @@ export function AdminDashboard() {
         </header>
 
         <main className="flex-1 p-6 max-w-[1280px] w-full mx-auto">
-          {loading || !stats ? (
+          {loading ? (
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
               {[1, 2, 3, 4].map((n) => (
                 <div key={n} className="h-28 rounded-xl bg-stone-200 animate-pulse" />
@@ -478,14 +610,14 @@ export function AdminDashboard() {
                     <div className="rounded-xl bg-white border border-stone-200 p-5">
                       <div className="text-xs text-neutral-500">Total Deposits</div>
                       <div className="font-display text-2xl font-extrabold font-mono tabular-nums mt-1 text-emerald-700">
-                        {formatEuros(stats.totalSimulatedDepositsCents)}
+                        {formatEuros(stats.totalDepositsCents)}
                       </div>
                       <div className="text-xs text-neutral-500 mt-1">Approved credit inflows</div>
                     </div>
                     <div className="rounded-xl bg-white border border-stone-200 p-5">
                       <div className="text-xs text-neutral-500">Total Outflows</div>
                       <div className="font-display text-2xl font-extrabold font-mono tabular-nums mt-1">
-                        {formatEuros(stats.totalSimulatedWithdrawalsCents)}
+                        {formatEuros(stats.totalWithdrawalsCents)}
                       </div>
                       <div className="text-xs text-neutral-500 mt-1">Withdrawals, card &amp; SEPA</div>
                     </div>
@@ -500,7 +632,7 @@ export function AdminDashboard() {
                     </div>
                   </div>
 
-                  {/* Interactive Flow Chart + Transaction Status Breakdown */}
+                  {/* Interactive Flow Chart + Recent Activities */}
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                     <div className="lg:col-span-7 rounded-2xl bg-white border border-stone-200 p-6">
                       <h2 className="font-display font-bold text-base mb-1">
@@ -512,7 +644,9 @@ export function AdminDashboard() {
                       <div className="space-y-4">
                         {stats.monthlyFlow.map((m) => {
                           const maxVal = Math.max(
-                            ...stats.monthlyFlow.map((x) => Math.max(x.depositsCents, x.withdrawalsCents)),
+                            ...stats.monthlyFlow.map((x) =>
+                              Math.max(x.depositsCents, x.withdrawalsCents)
+                            ),
                             100
                           );
                           return (
@@ -527,36 +661,54 @@ export function AdminDashboard() {
                                 <div className="h-2.5 bg-stone-100 rounded-full overflow-hidden">
                                   <div
                                     className="h-full bg-[#FFE000]"
-                                    style={{ width: `${Math.round((m.depositsCents / maxVal) * 100)}%` }}
+                                    style={{
+                                      width: `${Math.round((m.depositsCents / maxVal) * 100)}%`,
+                                    }}
                                   />
                                 </div>
                                 <div className="h-2.5 bg-stone-100 rounded-full overflow-hidden">
                                   <div
                                     className="h-full bg-neutral-900"
-                                    style={{ width: `${Math.round((m.withdrawalsCents / maxVal) * 100)}%` }}
+                                    style={{
+                                      width: `${Math.round((m.withdrawalsCents / maxVal) * 100)}%`,
+                                    }}
                                   />
                                 </div>
                               </div>
                             </div>
                           );
                         })}
+                        {stats.monthlyFlow.length === 0 && (
+                          <div className="text-xs text-neutral-500">
+                            No settled transaction flows recorded yet.
+                          </div>
+                        )}
                       </div>
                     </div>
 
                     <div className="lg:col-span-5 rounded-2xl bg-white border border-stone-200 p-6">
-                      <h2 className="font-display font-bold text-base mb-4">Recent Account Activities</h2>
+                      <h2 className="font-display font-bold text-base mb-4">
+                        Recent Account Activities
+                      </h2>
                       <div className="divide-y divide-stone-200">
                         {stats.recentActivities.slice(0, 6).map((log) => (
                           <div key={log.id} className="py-2.5 text-xs">
                             <div className="flex justify-between gap-2">
                               <span className="font-semibold text-neutral-950">{log.action}</span>
-                              <span className="font-mono text-neutral-400">{log.createdAt.slice(0, 16)}</span>
+                              <span className="font-mono text-neutral-400">
+                                {log.createdAt.slice(0, 16)}
+                              </span>
                             </div>
                             <div className="text-neutral-600 truncate mt-0.5">
                               {log.adminName} · {log.newValue || log.targetId}
                             </div>
                           </div>
                         ))}
+                        {stats.recentActivities.length === 0 && (
+                          <div className="py-4 text-xs text-neutral-500">
+                            No administrative activity recorded yet.
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -573,20 +725,32 @@ export function AdminDashboard() {
                         type="text"
                         value={customerSearch}
                         onChange={(e) => setCustomerSearch(e.target.value)}
-                        placeholder="Search by name, email, or NVL-FR account ID..."
+                        placeholder="Search by name, email, IBAN, or NVL-FR account ID..."
                         className="w-full rounded-lg border border-stone-300 bg-white pl-9 pr-3 py-2 text-sm"
                       />
                     </div>
-                    <select
-                      value={customerStatusFilter}
-                      onChange={(e) => setCustomerStatusFilter(e.target.value)}
-                      className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm"
-                    >
-                      <option value="ALL">All Statuses</option>
-                      <option value="ACTIVE">Active</option>
-                      <option value="SUSPENDED">Suspended</option>
-                      <option value="CLOSED">Closed</option>
-                    </select>
+                    <div className="flex items-center gap-2.5">
+                      <select
+                        value={customerStatusFilter}
+                        onChange={(e) => setCustomerStatusFilter(e.target.value)}
+                        className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm"
+                      >
+                        <option value="ALL">All Statuses</option>
+                        <option value="ACTIVE">Active</option>
+                        <option value="SUSPENDED">Suspended</option>
+                        <option value="CLOSED">Closed</option>
+                      </select>
+                      {canEditCustomer && (
+                        <button
+                          type="button"
+                          onClick={() => setNewCustomerModal(true)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold hover:bg-[#efd200]"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>New Customer</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <div className="overflow-x-auto rounded-2xl bg-white border border-stone-200">
@@ -603,14 +767,14 @@ export function AdminDashboard() {
                       </thead>
                       <tbody className="divide-y divide-stone-200 text-sm">
                         {filteredCustomers.map((c) => (
-                          <tr key={c.userId} className="hover:bg-stone-50">
+                          <tr key={c.id} className="hover:bg-stone-50">
                             <td className="py-3 px-4">
                               <div className="font-semibold">
                                 {c.firstName} {c.lastName}
                               </div>
                               <div className="text-xs text-neutral-500">{c.email}</div>
                             </td>
-                            <td className="py-3 px-4 font-mono text-xs">{c.demoAccountId}</td>
+                            <td className="py-3 px-4 font-mono text-xs">{c.accountNumber}</td>
                             <td className="py-3 px-4">
                               <span
                                 className={`text-xs font-semibold ${
@@ -628,12 +792,12 @@ export function AdminDashboard() {
                               {formatEuros(c.balanceCents)}
                             </td>
                             <td className="py-3 px-4 font-mono text-xs text-neutral-500">
-                              {c.userCreatedAt.slice(0, 10)}
+                              {c.createdAt.slice(0, 10)}
                             </td>
                             <td className="py-3 px-4 text-right space-x-2 whitespace-nowrap">
                               <button
                                 type="button"
-                                onClick={() => openCustomerProfile(c.userId)}
+                                onClick={() => setSelectedCustomerId(c.id)}
                                 className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-xs font-medium hover:bg-stone-100"
                               >
                                 Profile
@@ -641,18 +805,8 @@ export function AdminDashboard() {
                               {canEditCustomer && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setEditProfileModal(c);
-                                    setEditForm({
-                                      firstName: c.firstName,
-                                      lastName: c.lastName,
-                                      phone: c.phone,
-                                      addressLine: c.addressLine,
-                                      city: c.city,
-                                      postalCode: c.postalCode,
-                                    });
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-xs font-medium hover:bg-stone-100"
+                                  onClick={() => openEditModal(c)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold hover:bg-[#efd200]"
                                 >
                                   Edit
                                 </button>
@@ -668,19 +822,17 @@ export function AdminDashboard() {
                                           : 'Reactivate Account',
                                       description: `Are you sure you want to ${
                                         c.status === 'ACTIVE' ? 'suspend' : 'reactivate'
-                                      } ${c.demoAccountId}?`,
+                                      } ${c.accountNumber}?`,
                                       confirmLabel: c.status === 'ACTIVE' ? 'Suspend' : 'Reactivate',
                                       variant: c.status === 'ACTIVE' ? 'danger' : 'primary',
                                       requireNote: true,
                                       action: async (note) => {
-                                        await apiFetch(`/api/admin/customers/${c.userId}/status`, {
-                                          method: 'POST',
-                                          token: adminToken,
-                                          body: JSON.stringify({
-                                            status: c.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE',
-                                            reason: note,
-                                          }),
-                                        });
+                                        await adminUpdateCustomerStatus(
+                                          adminRecord,
+                                          c,
+                                          c.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE',
+                                          note
+                                        );
                                         pushToast('success', 'Account status updated.');
                                       },
                                     })
@@ -696,15 +848,15 @@ export function AdminDashboard() {
                                   onClick={() =>
                                     askConfirm({
                                       title: 'Delete Customer Record',
-                                      description: `Permanently delete ${c.firstName} ${c.lastName} (${c.demoAccountId}) and all transaction history?`,
+                                      description: `Permanently delete ${c.firstName} ${c.lastName} (${c.accountNumber}) and all associated transactions? This cannot be undone.`,
                                       confirmLabel: 'Delete Record',
                                       variant: 'danger',
                                       action: async () => {
-                                        await apiFetch(`/api/admin/customers/${c.userId}`, {
-                                          method: 'DELETE',
-                                          token: adminToken,
-                                        });
-                                        pushToast('success', 'Customer record deleted.');
+                                        await adminDeleteCustomerRecord(adminRecord, c);
+                                        if (selectedCustomerId === c.id) {
+                                          setSelectedCustomerId(null);
+                                        }
+                                        pushToast('success', 'Customer record permanently deleted.');
                                       },
                                     })
                                   }
@@ -717,6 +869,13 @@ export function AdminDashboard() {
                             </td>
                           </tr>
                         ))}
+                        {filteredCustomers.length === 0 && (
+                          <tr>
+                            <td colSpan={6} className="py-10 text-center text-sm text-neutral-500">
+                              No customer profiles found.
+                            </td>
+                          </tr>
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -727,7 +886,7 @@ export function AdminDashboard() {
               {activeTab === 'accounts' && (
                 <div className="space-y-5">
                   <div className="rounded-xl bg-[#FFE000]/20 border border-[#FFE000] px-4 py-3 text-xs text-neutral-900">
-                    Account Ledger Controls: Balance adjustments executed here are permanently recorded in the immutable audit trail.
+                    Real-Time Ledger Controls: Edits and balance updates are persisted immediately in Cloud Firestore and logged to the audit trail.
                   </div>
                   <div className="overflow-x-auto rounded-2xl bg-white border border-stone-200">
                     <table className="w-full text-left border-collapse min-w-[840px]">
@@ -743,12 +902,16 @@ export function AdminDashboard() {
                       </thead>
                       <tbody className="divide-y divide-stone-200 text-sm">
                         {customers.map((c) => (
-                          <tr key={c.accountId} className="hover:bg-stone-50">
-                            <td className="py-3 px-4 font-mono text-xs font-semibold">{c.demoAccountId}</td>
+                          <tr key={c.id} className="hover:bg-stone-50">
+                            <td className="py-3 px-4 font-mono text-xs font-semibold">
+                              {c.accountNumber}
+                            </td>
                             <td className="py-3 px-4">
                               {c.firstName} {c.lastName}
                             </td>
-                            <td className="py-3 px-4 font-mono text-xs text-neutral-600">{c.iban}</td>
+                            <td className="py-3 px-4 font-mono text-xs text-neutral-600">
+                              {c.iban}
+                            </td>
                             <td className="py-3 px-4 text-xs font-semibold">{c.status}</td>
                             <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
                               {formatEuros(c.balanceCents)}
@@ -756,11 +919,20 @@ export function AdminDashboard() {
                             <td className="py-3 px-4 text-right space-x-2 whitespace-nowrap">
                               <button
                                 type="button"
-                                onClick={() => openCustomerProfile(c.userId)}
+                                onClick={() => setSelectedCustomerId(c.id)}
                                 className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-xs font-medium"
                               >
                                 History
                               </button>
+                              {canEditCustomer && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(c)}
+                                  className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-xs font-medium hover:bg-stone-100"
+                                >
+                                  Edit Profile &amp; Balance
+                                </button>
+                              )}
                               {isSuperAdmin && (
                                 <button
                                   type="button"
@@ -771,7 +943,7 @@ export function AdminDashboard() {
                                   }}
                                   className="px-2.5 py-1.5 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold"
                                 >
-                                  Adjust Balance
+                                  Adjust (+/-)
                                 </button>
                               )}
                               {isSuperAdmin && c.status !== 'CLOSED' && (
@@ -780,16 +952,17 @@ export function AdminDashboard() {
                                   onClick={() =>
                                     askConfirm({
                                       title: 'Close Customer Account',
-                                      description: `Mark ${c.demoAccountId} as CLOSED? Closed accounts cannot initiate new operations.`,
+                                      description: `Mark ${c.accountNumber} as CLOSED? Closed accounts cannot initiate new operations.`,
                                       confirmLabel: 'Close Account',
                                       variant: 'danger',
                                       requireNote: true,
                                       action: async (note) => {
-                                        await apiFetch(`/api/admin/customers/${c.userId}/status`, {
-                                          method: 'POST',
-                                          token: adminToken,
-                                          body: JSON.stringify({ status: 'CLOSED', reason: note }),
-                                        });
+                                        await adminUpdateCustomerStatus(
+                                          adminRecord,
+                                          c,
+                                          'CLOSED',
+                                          note
+                                        );
                                         pushToast('success', 'Customer account closed.');
                                       },
                                     })
@@ -835,7 +1008,7 @@ export function AdminDashboard() {
                             <option value="WITHDRAWAL">Withdrawal</option>
                             <option value="CARD_PAYMENT">Card Payment</option>
                             <option value="SEPA_TRANSFER">SEPA Transfer</option>
-                            <option value="DEMO_ADJUSTMENT">Balance Adjustment</option>
+                            <option value="BALANCE_ADJUSTMENT">Balance Adjustment</option>
                           </select>
                           <select
                             value={txStatusFilter}
@@ -866,7 +1039,7 @@ export function AdminDashboard() {
                       <thead>
                         <tr className="border-b border-stone-200 bg-stone-50 text-xs font-semibold text-neutral-500">
                           <th className="py-3 px-4">Transaction ID</th>
-                          <th className="py-3 px-4">Customer & Account</th>
+                          <th className="py-3 px-4">Customer &amp; Account</th>
                           <th className="py-3 px-4">Type</th>
                           <th className="py-3 px-4">Description</th>
                           <th className="py-3 px-4 text-right">Amount</th>
@@ -876,128 +1049,146 @@ export function AdminDashboard() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-stone-200 text-sm">
-                        {(activeTab === 'approvals' ? pendingQueue : filteredTransactions).map((t) => (
-                          <tr key={t.id} className="hover:bg-stone-50">
-                            <td className="py-3 px-4 font-mono text-xs font-semibold">{t.txCode}</td>
-                            <td className="py-3 px-4">
-                              <div className="font-medium">{t.customerName}</div>
-                              <div className="font-mono text-[11px] text-neutral-500">{t.demoAccountId}</div>
-                            </td>
-                            <td className="py-3 px-4 text-xs">{t.type.replace('_', ' ')}</td>
-                            <td className="py-3 px-4 text-xs text-neutral-600 max-w-[220px] truncate">
-                              {t.description}
-                            </td>
-                            <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
-                              {formatEuros(t.amountCents)}
-                            </td>
-                            <td className="py-3 px-4 font-mono text-xs text-neutral-500">
-                              {t.createdAt.slice(0, 10)}
-                            </td>
-                            <td className="py-3 px-4">
-                              <span
-                                className={`text-xs font-semibold ${
-                                  t.status === 'APPROVED'
-                                    ? 'text-emerald-700'
-                                    : t.status === 'PENDING'
-                                    ? 'text-amber-700'
-                                    : t.status === 'REJECTED'
-                                    ? 'text-red-700'
-                                    : 'text-neutral-500'
-                                }`}
-                              >
-                                {t.status}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => setSelectedTx(t)}
-                                className="px-2.5 py-1 rounded-lg border border-stone-300 text-xs font-medium"
-                              >
-                                Details
-                              </button>
-                              {canApproveTx && t.status === 'PENDING' && (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      askConfirm({
-                                        title: 'Approve Transaction',
-                                        description: `Approve ${t.txCode} (${formatEuros(t.amountCents)}) for ${t.customerName}?`,
-                                        confirmLabel: 'Approve',
-                                        requireNote: true,
-                                        action: async (note) => {
-                                          await apiFetch(`/api/admin/transactions/${t.id}/action`, {
-                                            method: 'POST',
-                                            token: adminToken,
-                                            body: JSON.stringify({ action: 'APPROVE', note }),
-                                          });
-                                          pushToast('success', `Transaction ${t.txCode} approved.`);
-                                        },
-                                      })
-                                    }
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold"
-                                  >
-                                    <CheckCircle2 className="h-3 w-3" />
-                                    <span>Approve</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      askConfirm({
-                                        title: 'Reject Transaction',
-                                        description: `Reject ${t.txCode} (${formatEuros(t.amountCents)})?`,
-                                        confirmLabel: 'Reject',
-                                        variant: 'danger',
-                                        requireNote: true,
-                                        action: async (note) => {
-                                          await apiFetch(`/api/admin/transactions/${t.id}/action`, {
-                                            method: 'POST',
-                                            token: adminToken,
-                                            body: JSON.stringify({ action: 'REJECT', note }),
-                                          });
-                                          pushToast('info', `Transaction ${t.txCode} rejected.`);
-                                        },
-                                      })
-                                    }
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-600 text-white text-xs font-semibold"
-                                  >
-                                    <XCircle className="h-3 w-3" />
-                                    <span>Reject</span>
-                                  </button>
-                                </>
-                              )}
-                              {canApproveTx &&
-                                (t.status === 'PENDING' || t.status === 'APPROVED') &&
-                                t.type !== 'DEMO_ADJUSTMENT' && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      askConfirm({
-                                        title: 'Cancel Transaction',
-                                        description: `Cancel ${t.txCode}? If previously approved, its balance effect will be reversed.`,
-                                        confirmLabel: 'Cancel Operation',
-                                        variant: 'danger',
-                                        requireNote: true,
-                                        action: async (note) => {
-                                          await apiFetch(`/api/admin/transactions/${t.id}/action`, {
-                                            method: 'POST',
-                                            token: adminToken,
-                                            body: JSON.stringify({ action: 'CANCEL', note }),
-                                          });
-                                          pushToast('info', `Transaction ${t.txCode} cancelled.`);
-                                        },
-                                      })
-                                    }
-                                    className="px-2.5 py-1 rounded-lg border border-stone-300 text-xs font-medium text-neutral-700 hover:bg-stone-100"
-                                  >
-                                    Cancel
-                                  </button>
+                        {(activeTab === 'approvals' ? pendingQueue : filteredTransactions).map((t) => {
+                          const targetCust = customerById.get(t.customerId);
+                          return (
+                            <tr key={t.id} className="hover:bg-stone-50">
+                              <td className="py-3 px-4 font-mono text-xs font-semibold">{t.txCode}</td>
+                              <td className="py-3 px-4">
+                                <div className="font-medium">{t.customerName}</div>
+                                <div className="font-mono text-[11px] text-neutral-500">
+                                  {t.accountNumber}
+                                </div>
+                              </td>
+                              <td className="py-3 px-4 text-xs">{t.type.replace('_', ' ')}</td>
+                              <td className="py-3 px-4 text-xs text-neutral-600 max-w-[220px] truncate">
+                                {t.description}
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
+                                {formatEuros(t.amountCents)}
+                              </td>
+                              <td className="py-3 px-4 font-mono text-xs text-neutral-500">
+                                {t.createdAt.slice(0, 10)}
+                              </td>
+                              <td className="py-3 px-4">
+                                <span
+                                  className={`text-xs font-semibold ${
+                                    t.status === 'APPROVED'
+                                      ? 'text-emerald-700'
+                                      : t.status === 'PENDING'
+                                      ? 'text-amber-700'
+                                      : t.status === 'REJECTED'
+                                      ? 'text-red-700'
+                                      : 'text-neutral-500'
+                                  }`}
+                                >
+                                  {t.status}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedTx(t)}
+                                  className="px-2.5 py-1 rounded-lg border border-stone-300 text-xs font-medium"
+                                >
+                                  Details
+                                </button>
+                                {canApproveTx && targetCust && t.status === 'PENDING' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        askConfirm({
+                                          title: 'Approve Transaction',
+                                          description: `Approve ${t.txCode} (${formatEuros(
+                                            t.amountCents
+                                          )}) for ${t.customerName}?`,
+                                          confirmLabel: 'Approve',
+                                          requireNote: true,
+                                          action: async (note) => {
+                                            await adminProcessTransactionAction(
+                                              adminRecord,
+                                              t,
+                                              targetCust,
+                                              'APPROVE',
+                                              note
+                                            );
+                                            pushToast('success', `Transaction ${t.txCode} approved.`);
+                                          },
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold"
+                                    >
+                                      <CheckCircle2 className="h-3 w-3" />
+                                      <span>Approve</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        askConfirm({
+                                          title: 'Reject Transaction',
+                                          description: `Reject ${t.txCode} (${formatEuros(
+                                            t.amountCents
+                                          )})?`,
+                                          confirmLabel: 'Reject',
+                                          variant: 'danger',
+                                          requireNote: true,
+                                          action: async (note) => {
+                                            await adminProcessTransactionAction(
+                                              adminRecord,
+                                              t,
+                                              targetCust,
+                                              'REJECT',
+                                              note
+                                            );
+                                            pushToast('info', `Transaction ${t.txCode} rejected.`);
+                                          },
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-600 text-white text-xs font-semibold"
+                                    >
+                                      <XCircle className="h-3 w-3" />
+                                      <span>Reject</span>
+                                    </button>
+                                  </>
                                 )}
-                            </td>
-                          </tr>
-                        ))}
-                        {(activeTab === 'approvals' ? pendingQueue : filteredTransactions).length === 0 && (
+                                {canApproveTx &&
+                                  targetCust &&
+                                  (t.status === 'PENDING' || t.status === 'APPROVED') &&
+                                  t.type !== 'BALANCE_ADJUSTMENT' &&
+                                  t.type !== 'DEMO_ADJUSTMENT' && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        askConfirm({
+                                          title: 'Cancel Transaction',
+                                          description: `Cancel ${t.txCode}? If previously approved, its balance effect will be reversed.`,
+                                          confirmLabel: 'Cancel Operation',
+                                          variant: 'danger',
+                                          requireNote: true,
+                                          action: async (note) => {
+                                            await adminProcessTransactionAction(
+                                              adminRecord,
+                                              t,
+                                              targetCust,
+                                              'CANCEL',
+                                              note
+                                            );
+                                            pushToast('info', `Transaction ${t.txCode} cancelled.`);
+                                          },
+                                        })
+                                      }
+                                      className="px-2.5 py-1 rounded-lg border border-stone-300 text-xs font-medium text-neutral-700 hover:bg-stone-100"
+                                    >
+                                      Cancel
+                                    </button>
+                                  )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {(activeTab === 'approvals' ? pendingQueue : filteredTransactions).length ===
+                          0 && (
                           <tr>
                             <td colSpan={8} className="py-10 text-center text-sm text-neutral-500">
                               No transactions found in this view.
@@ -1010,7 +1201,7 @@ export function AdminDashboard() {
                 </div>
               )}
 
-              {/* 6. REPORTS */}
+              {/* 6. REPORTS & SUPPORT INBOX */}
               {activeTab === 'reports' && (
                 <div className="space-y-6">
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
@@ -1025,7 +1216,12 @@ export function AdminDashboard() {
                       <div className="font-display text-3xl font-extrabold font-mono tabular-nums mt-2">
                         {Math.round(
                           (stats.approvedTransactions /
-                            Math.max(1, stats.approvedTransactions + stats.rejectedTransactions + stats.cancelledTransactions)) *
+                            Math.max(
+                              1,
+                              stats.approvedTransactions +
+                                stats.rejectedTransactions +
+                                stats.cancelledTransactions
+                            )) *
                             100
                         )}
                         %
@@ -1040,9 +1236,11 @@ export function AdminDashboard() {
                   </div>
                   <div className="rounded-2xl bg-white border border-stone-200 p-6 flex items-center justify-between">
                     <div>
-                      <h3 className="font-display font-bold text-base">Transaction Ledger CSV Export</h3>
+                      <h3 className="font-display font-bold text-base">
+                        Transaction Ledger CSV Export
+                      </h3>
                       <p className="text-xs text-neutral-500 mt-1">
-                        Download all ledger transactions for accounting and compliance review.
+                        Download all live Firestore ledger transactions for accounting and compliance review.
                       </p>
                     </div>
                     <button
@@ -1054,6 +1252,37 @@ export function AdminDashboard() {
                       <span>Download Full CSV</span>
                     </button>
                   </div>
+
+                  {isSuperAdmin && (
+                    <div className="rounded-2xl bg-white border border-stone-200 p-6 space-y-4">
+                      <div className="flex items-center gap-2">
+                        <MessageSquare className="h-4 w-4 text-neutral-700" />
+                        <h3 className="font-display font-bold text-base">
+                          Customer Support Inquiries ({contactMessages.length})
+                        </h3>
+                      </div>
+                      <div className="divide-y divide-stone-200">
+                        {contactMessages.map((msg) => (
+                          <div key={msg.id} className="py-3 text-xs space-y-1">
+                            <div className="flex justify-between gap-2">
+                              <span className="font-semibold text-neutral-950">
+                                {msg.topic} · {msg.name} ({msg.email})
+                              </span>
+                              <span className="font-mono text-neutral-400">
+                                {msg.createdAt.slice(0, 16)}
+                              </span>
+                            </div>
+                            <p className="text-neutral-600">{msg.message}</p>
+                          </div>
+                        ))}
+                        {contactMessages.length === 0 && (
+                          <div className="py-4 text-xs text-neutral-500">
+                            No support inquiries submitted yet.
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1064,7 +1293,7 @@ export function AdminDashboard() {
                     <div>
                       <h2 className="font-display text-xl font-bold">Administrator Accounts</h2>
                       <p className="text-xs text-neutral-500">
-                        Passwords are strictly hashed and never readable. You can only trigger resets.
+                        Manage role-based Firebase admin access for operators who sign in via Google.
                       </p>
                     </div>
                     <button
@@ -1072,7 +1301,7 @@ export function AdminDashboard() {
                       onClick={() => setNewAdminModal(true)}
                       className="px-4 py-2.5 rounded-xl bg-[#FFE000] text-neutral-950 text-xs font-semibold"
                     >
-                      Create Admin User
+                      Add Admin User
                     </button>
                   </div>
 
@@ -1081,22 +1310,28 @@ export function AdminDashboard() {
                       <thead>
                         <tr className="border-b border-stone-200 bg-stone-50 text-xs font-semibold text-neutral-500">
                           <th className="py-3 px-4">Administrator</th>
+                          <th className="py-3 px-4">Firebase UID</th>
                           <th className="py-3 px-4">Role</th>
                           <th className="py-3 px-4">Status</th>
-                          <th className="py-3 px-4">Created</th>
+                          <th className="py-3 px-4">Granted</th>
                           <th className="py-3 px-4 text-right">Manage</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-stone-200 text-sm">
                         {adminUsers.map((adm) => (
-                          <tr key={adm.id}>
+                          <tr key={adm.uid}>
                             <td className="py-3 px-4">
                               <div className="font-semibold">
                                 {adm.firstName} {adm.lastName}
                               </div>
                               <div className="text-xs text-neutral-500">{adm.email}</div>
                             </td>
-                            <td className="py-3 px-4 font-mono text-xs font-semibold">{adm.role}</td>
+                            <td className="py-3 px-4 font-mono text-xs text-neutral-500">
+                              {adm.uid}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs font-semibold">
+                              {adm.role}
+                            </td>
                             <td className="py-3 px-4 text-xs font-semibold">
                               {adm.isActive ? (
                                 <span className="text-emerald-700">ACTIVE</span>
@@ -1105,7 +1340,7 @@ export function AdminDashboard() {
                               )}
                             </td>
                             <td className="py-3 px-4 font-mono text-xs text-neutral-500">
-                              {adm.createdAt.slice(0, 10)}
+                              {adm.grantedAt.slice(0, 10)}
                             </td>
                             <td className="py-3 px-4 text-right space-x-2 whitespace-nowrap">
                               <button
@@ -1124,36 +1359,6 @@ export function AdminDashboard() {
                               >
                                 Edit Role / Status
                               </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  askConfirm({
-                                    title: 'Trigger Admin Password Reset',
-                                    description: `Generate a new one-time temporary password for ${adm.email} and sign out their active sessions?`,
-                                    confirmLabel: 'Reset Password',
-                                    variant: 'danger',
-                                    action: async () => {
-                                      const res = await apiFetch<{ oneTimeTemporaryPassword?: string }>(
-                                        `/api/admin/users/${adm.id}/reset-password`,
-                                        {
-                                          method: 'POST',
-                                          token: adminToken,
-                                          body: JSON.stringify({}),
-                                        }
-                                      );
-                                      pushToast(
-                                        'success',
-                                        res.oneTimeTemporaryPassword
-                                          ? `One-time reset password: ${res.oneTimeTemporaryPassword}`
-                                          : 'Admin password reset issued.'
-                                      );
-                                    },
-                                  })
-                                }
-                                className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-xs font-medium"
-                              >
-                                Trigger Reset
-                              </button>
                             </td>
                           </tr>
                         ))}
@@ -1170,7 +1375,7 @@ export function AdminDashboard() {
                     <div>
                       <h2 className="font-display text-xl font-bold">Immutable Audit Trail</h2>
                       <p className="text-xs text-neutral-500">
-                        Append-only ledger of every administrative action, balance adjustment, and security change.
+                        Append-only Firestore ledger of every administrative action, balance edit, and deletion.
                       </p>
                     </div>
                     <input
@@ -1223,116 +1428,59 @@ export function AdminDashboard() {
                 </div>
               )}
 
-              {/* 9. SECURITY & ACCOUNT SETTINGS */}
+              {/* 9. SETTINGS */}
               {activeTab === 'settings' && (
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-                  <div className="lg:col-span-6 rounded-2xl bg-white border border-stone-200 p-6 space-y-5">
-                    <div className="flex items-center gap-2.5">
-                      <KeyRound className="h-5 w-5 text-neutral-900" />
-                      <h2 className="font-display text-lg font-bold">
-                        Security & Password Management
-                      </h2>
+                  <div className="lg:col-span-6 rounded-2xl bg-white border border-stone-200 p-6 space-y-4">
+                    <h2 className="font-display text-lg font-bold">Administrator Session</h2>
+                    <div className="space-y-2 text-sm">
+                      <div className="flex justify-between py-2 border-b border-stone-200">
+                        <span className="text-neutral-500">Operator</span>
+                        <span className="font-semibold">
+                          {adminRecord.firstName} {adminRecord.lastName}
+                        </span>
+                      </div>
+                      <div className="flex justify-between py-2 border-b border-stone-200">
+                        <span className="text-neutral-500">Email</span>
+                        <span className="font-mono text-xs">{adminRecord.email}</span>
+                      </div>
+                      <div className="flex justify-between py-2 border-b border-stone-200">
+                        <span className="text-neutral-500">Firebase UID</span>
+                        <span className="font-mono text-xs">{adminRecord.uid}</span>
+                      </div>
+                      <div className="flex justify-between py-2 border-b border-stone-200">
+                        <span className="text-neutral-500">Role</span>
+                        <span className="font-mono text-xs font-bold">{adminRecord.role}</span>
+                      </div>
+                      <div className="flex justify-between py-2">
+                        <span className="text-neutral-500">Persistence Engine</span>
+                        <span className="font-mono text-xs text-emerald-700 font-semibold">
+                          Cloud Firestore (Real-Time)
+                        </span>
+                      </div>
                     </div>
-
-                    {passwordBanner && (
-                      <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-medium text-emerald-800">
-                        {passwordBanner}
-                      </div>
-                    )}
-
-                    <form onSubmit={handleOwnPasswordChange} className="space-y-4">
-                      <div>
-                        <label className="block text-xs font-medium mb-1">Current Password</label>
-                        <input
-                          type="password"
-                          required
-                          value={currentPassword}
-                          onChange={(e) => setCurrentPassword(e.target.value)}
-                          className="w-full rounded-lg border border-stone-300 px-3.5 py-2.5 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium mb-1">New Password (min 8 chars)</label>
-                        <input
-                          type="password"
-                          required
-                          minLength={8}
-                          value={newPassword}
-                          onChange={(e) => setNewPassword(e.target.value)}
-                          className="w-full rounded-lg border border-stone-300 px-3.5 py-2.5 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium mb-1">Confirm New Password</label>
-                        <input
-                          type="password"
-                          required
-                          minLength={8}
-                          value={confirmPassword}
-                          onChange={(e) => setConfirmPassword(e.target.value)}
-                          className="w-full rounded-lg border border-stone-300 px-3.5 py-2.5 text-sm"
-                        />
-                      </div>
-                      <label className="flex items-center gap-2 text-xs text-neutral-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={logoutOtherSessionsOnChange}
-                          onChange={(e) => setLogoutOtherSessionsOnChange(e.target.checked)}
-                          className="accent-[#FFE000]"
-                        />
-                        <span>Log out all other active administrator sessions after saving</span>
-                      </label>
-                      <button
-                        type="submit"
-                        disabled={savingPassword}
-                        className="px-5 py-2.5 rounded-xl bg-[#FFE000] text-neutral-950 font-semibold text-sm hover:bg-[#efd200]"
-                      >
-                        {savingPassword ? 'Saving Password...' : 'Save New Password'}
-                      </button>
-                    </form>
                   </div>
 
-                  <div className="lg:col-span-6 rounded-2xl bg-white border border-stone-200 p-6 space-y-5">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <SlidersHorizontal className="h-5 w-5" />
-                        <h2 className="font-display text-lg font-bold">Active Admin Sessions</h2>
-                      </div>
+                  <div className="lg:col-span-6 rounded-2xl bg-white border border-stone-200 p-6 space-y-4">
+                    <h2 className="font-display text-lg font-bold">Authentication &amp; Navigation</h2>
+                    <p className="text-xs text-neutral-600 leading-relaxed">
+                      Administrator access is protected by verified Google Sign-In and enforced server-side via Cloud Firestore Security Rules.
+                    </p>
+                    <div className="flex flex-wrap gap-3 pt-2">
                       <button
                         type="button"
-                        onClick={() =>
-                          askConfirm({
-                            title: 'Log Out Other Active Sessions',
-                            description:
-                              'Immediately revoke all other active sessions for your administrator account?',
-                            confirmLabel: 'Revoke Other Sessions',
-                            variant: 'danger',
-                            action: async () => {
-                              const res = await apiFetch<{ revokedCount: number }>(
-                                '/api/admin/security/logout-other-sessions',
-                                { method: 'POST', token: adminToken }
-                              );
-                              pushToast('success', `Signed out ${res.revokedCount} other session(s).`);
-                            },
-                          })
-                        }
-                        className="px-3 py-1.5 rounded-lg border border-red-200 text-red-700 text-xs font-semibold hover:bg-red-50"
+                        onClick={() => navigate('/')}
+                        className="px-4 py-2.5 rounded-xl border border-stone-300 text-xs font-semibold hover:bg-stone-100"
                       >
-                        Log out other sessions
+                        View Public Site
                       </button>
-                    </div>
-                    <div className="divide-y divide-stone-200">
-                      {activeSessions.map((s) => (
-                        <div key={s.id} className="py-3 flex items-center justify-between text-xs">
-                          <div>
-                            <div className="font-semibold">
-                              {s.label} {s.isCurrent && <span className="text-emerald-700">(Current)</span>}
-                            </div>
-                            <div className="font-mono text-neutral-500 mt-0.5">Created {s.createdAt}</div>
-                          </div>
-                          <div className="font-mono text-neutral-400">Exp {s.expiresAt.slice(0, 10)}</div>
-                        </div>
-                      ))}
+                      <button
+                        type="button"
+                        onClick={handleLogout}
+                        className="px-4 py-2.5 rounded-xl bg-neutral-950 text-white text-xs font-semibold hover:bg-neutral-800"
+                      >
+                        Sign Out of Console
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -1343,38 +1491,52 @@ export function AdminDashboard() {
       </div>
 
       {/* Customer Profile Drawer */}
-      {selectedCustomer && (
+      {selectedCustomerDrawer && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-xs">
           <div className="w-full max-w-xl bg-white h-full overflow-y-auto p-6 shadow-2xl space-y-6">
             <div className="flex items-center justify-between border-b border-stone-200 pb-4">
               <div>
                 <h3 className="font-display text-xl font-bold">
-                  {selectedCustomer.customer.firstName} {selectedCustomer.customer.lastName}
+                  {selectedCustomerDrawer.customer.firstName}{' '}
+                  {selectedCustomerDrawer.customer.lastName}
                 </h3>
                 <div className="font-mono text-xs text-neutral-500">
-                  {selectedCustomer.customer.demoAccountId} · {selectedCustomer.customer.email}
+                  {selectedCustomerDrawer.customer.accountNumber} ·{' '}
+                  {selectedCustomerDrawer.customer.email}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedCustomer(null)}
-                className="p-2 rounded-lg hover:bg-stone-100"
-              >
-                <X className="h-5 w-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                {canEditCustomer && (
+                  <button
+                    type="button"
+                    onClick={() => openEditModal(selectedCustomerDrawer.customer)}
+                    className="px-3 py-1.5 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold"
+                  >
+                    Edit Profile &amp; Balance
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedCustomerId(null)}
+                  className="p-2 rounded-lg hover:bg-stone-100"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-4 text-sm">
               <div className="p-4 rounded-xl bg-stone-50 border border-stone-200">
                 <div className="text-xs text-neutral-500">Account Balance</div>
                 <div className="font-mono text-xl font-bold mt-1">
-                  {formatEuros(selectedCustomer.customer.balanceCents)}
+                  {formatEuros(selectedCustomerDrawer.customer.balanceCents)}
                 </div>
               </div>
               <div className="p-4 rounded-xl bg-stone-50 border border-stone-200">
-                <div className="text-xs text-neutral-500">Status & Card</div>
+                <div className="text-xs text-neutral-500">Status &amp; Card</div>
                 <div className="font-semibold mt-1">
-                  {selectedCustomer.customer.status} · •••• {selectedCustomer.customer.cardLast4}
+                  {selectedCustomerDrawer.customer.status} · ••••{' '}
+                  {selectedCustomerDrawer.customer.cardLast4}
                 </div>
               </div>
             </div>
@@ -1382,24 +1544,28 @@ export function AdminDashboard() {
             <div className="text-xs space-y-1.5 border-y border-stone-200 py-4">
               <div>
                 <span className="text-neutral-500">IBAN:</span>{' '}
-                <span className="font-mono">{selectedCustomer.customer.iban}</span>
+                <span className="font-mono">{selectedCustomerDrawer.customer.iban}</span>
               </div>
               <div>
-                <span className="text-neutral-500">Phone:</span> {selectedCustomer.customer.phone}
+                <span className="text-neutral-500">Phone:</span>{' '}
+                {selectedCustomerDrawer.customer.phone}
               </div>
               <div>
-                <span className="text-neutral-500">Address:</span> {selectedCustomer.customer.addressLine},{' '}
-                {selectedCustomer.customer.postalCode} {selectedCustomer.customer.city}
+                <span className="text-neutral-500">Address:</span>{' '}
+                {selectedCustomerDrawer.customer.addressLine},{' '}
+                {selectedCustomerDrawer.customer.postalCode} {selectedCustomerDrawer.customer.city}
               </div>
             </div>
 
             <div>
               <h4 className="font-semibold text-sm mb-2">Customer Transactions</h4>
               <div className="divide-y divide-stone-200 border border-stone-200 rounded-xl">
-                {selectedCustomer.transactions.map((t) => (
+                {selectedCustomerDrawer.transactions.map((t) => (
                   <div key={t.id} className="p-3 flex justify-between text-xs">
                     <div>
-                      <div className="font-semibold">{t.txCode} · {t.type}</div>
+                      <div className="font-semibold">
+                        {t.txCode} · {t.type}
+                      </div>
                       <div className="text-neutral-500">{t.description}</div>
                     </div>
                     <div className="text-right font-mono">
@@ -1408,21 +1574,28 @@ export function AdminDashboard() {
                     </div>
                   </div>
                 ))}
+                {selectedCustomerDrawer.transactions.length === 0 && (
+                  <div className="p-4 text-xs text-neutral-500">
+                    No transactions recorded for this customer yet.
+                  </div>
+                )}
               </div>
             </div>
 
             <div>
-              <h4 className="font-semibold text-sm mb-2">Customer Activity & Audit Logs</h4>
+              <h4 className="font-semibold text-sm mb-2">Customer Activity &amp; Audit Logs</h4>
               <div className="divide-y divide-stone-200 border border-stone-200 rounded-xl">
-                {selectedCustomer.activityLogs.map((l) => (
+                {selectedCustomerDrawer.activityLogs.map((l) => (
                   <div key={l.id} className="p-3 text-xs">
                     <div className="font-semibold">{l.action}</div>
                     <div className="text-neutral-600">{l.newValue || l.targetId}</div>
                     <div className="font-mono text-neutral-400 mt-0.5">{l.createdAt}</div>
                   </div>
                 ))}
-                {selectedCustomer.activityLogs.length === 0 && (
-                  <div className="p-4 text-xs text-neutral-500">No audit entries for this customer yet.</div>
+                {selectedCustomerDrawer.activityLogs.length === 0 && (
+                  <div className="p-4 text-xs text-neutral-500">
+                    No audit entries for this customer yet.
+                  </div>
                 )}
               </div>
             </div>
@@ -1430,57 +1603,302 @@ export function AdminDashboard() {
         </div>
       )}
 
-      {/* Edit Customer Modal */}
-      {editProfileModal && (
+      {/* Create New Customer Modal */}
+      {newCustomerModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white border border-stone-200 p-6 space-y-4">
-            <h3 className="font-display text-lg font-bold">Edit Customer Profile</h3>
+          <div className="w-full max-w-md rounded-2xl bg-white border border-stone-200 p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <h3 className="font-display text-lg font-bold">Create Customer Profile</h3>
             <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">First Name</label>
+                <input
+                  type="text"
+                  value={newCustomerForm.firstName}
+                  onChange={(e) =>
+                    setNewCustomerForm((f) => ({ ...f, firstName: e.target.value }))
+                  }
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Last Name</label>
+                <input
+                  type="text"
+                  value={newCustomerForm.lastName}
+                  onChange={(e) =>
+                    setNewCustomerForm((f) => ({ ...f, lastName: e.target.value }))
+                  }
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Email</label>
               <input
-                type="text"
-                value={editForm.firstName}
-                onChange={(e) => setEditForm((f) => ({ ...f, firstName: e.target.value }))}
-                placeholder="First Name"
-                className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-              />
-              <input
-                type="text"
-                value={editForm.lastName}
-                onChange={(e) => setEditForm((f) => ({ ...f, lastName: e.target.value }))}
-                placeholder="Last Name"
-                className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                type="email"
+                value={newCustomerForm.email}
+                onChange={(e) => setNewCustomerForm((f) => ({ ...f, email: e.target.value }))}
+                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
               />
             </div>
-            <input
-              type="text"
-              value={editForm.phone}
-              onChange={(e) => setEditForm((f) => ({ ...f, phone: e.target.value }))}
-              placeholder="Phone"
-              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-            />
-            <input
-              type="text"
-              value={editForm.addressLine}
-              onChange={(e) => setEditForm((f) => ({ ...f, addressLine: e.target.value }))}
-              placeholder="Address"
-              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-            />
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">Initial Balance (EUR)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={newCustomerForm.balanceEuros}
+                  onChange={(e) =>
+                    setNewCustomerForm((f) => ({ ...f, balanceEuros: e.target.value }))
+                  }
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Card Plan</label>
+                <select
+                  value={newCustomerForm.cardTier}
+                  onChange={(e) =>
+                    setNewCustomerForm((f) => ({ ...f, cardTier: e.target.value as CardTier }))
+                  }
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                >
+                  <option value="CLASSIC">CLASSIC</option>
+                  <option value="MY_NIVELLE">MY_NIVELLE</option>
+                  <option value="CHROME">CHROME</option>
+                  <option value="METAL">METAL</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Phone</label>
+              <input
+                type="text"
+                value={newCustomerForm.phone}
+                onChange={(e) => setNewCustomerForm((f) => ({ ...f, phone: e.target.value }))}
+                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">Address</label>
+              <input
+                type="text"
+                value={newCustomerForm.addressLine}
+                onChange={(e) =>
+                  setNewCustomerForm((f) => ({ ...f, addressLine: e.target.value }))
+                }
+                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+              />
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <input
                 type="text"
-                value={editForm.postalCode}
-                onChange={(e) => setEditForm((f) => ({ ...f, postalCode: e.target.value }))}
+                value={newCustomerForm.postalCode}
+                onChange={(e) =>
+                  setNewCustomerForm((f) => ({ ...f, postalCode: e.target.value }))
+                }
                 placeholder="Postal Code"
                 className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
               />
               <input
                 type="text"
-                value={editForm.city}
-                onChange={(e) => setEditForm((f) => ({ ...f, city: e.target.value }))}
+                value={newCustomerForm.city}
+                onChange={(e) => setNewCustomerForm((f) => ({ ...f, city: e.target.value }))}
                 placeholder="City"
                 className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
               />
             </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setNewCustomerModal(false)}
+                className="px-4 py-2 rounded-lg border border-stone-300 text-xs font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await adminCreateCustomer(adminRecord, {
+                      firstName: newCustomerForm.firstName,
+                      lastName: newCustomerForm.lastName,
+                      email: newCustomerForm.email,
+                      phone: newCustomerForm.phone,
+                      addressLine: newCustomerForm.addressLine,
+                      city: newCustomerForm.city,
+                      postalCode: newCustomerForm.postalCode,
+                      balanceEuros: Number(newCustomerForm.balanceEuros || 0),
+                      cardTier: newCustomerForm.cardTier,
+                    });
+                    setNewCustomerModal(false);
+                    setNewCustomerForm({
+                      firstName: '',
+                      lastName: '',
+                      email: '',
+                      phone: '+33 6 ',
+                      balanceEuros: '0.00',
+                      cardTier: 'CLASSIC',
+                      addressLine: '18 Rue de Rivoli',
+                      postalCode: '75004',
+                      city: 'Paris',
+                    });
+                    pushToast('success', 'Customer account created in Firestore.');
+                  } catch (err: any) {
+                    pushToast('error', err.message || 'Could not create customer.');
+                  }
+                }}
+                className="px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold"
+              >
+                Create Customer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Customer Profile & Balance Modal */}
+      {editProfileModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white border border-stone-200 p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div>
+              <h3 className="font-display text-lg font-bold">
+                Edit Customer Profile &amp; Balance
+              </h3>
+              <p className="text-xs font-mono text-neutral-500 mt-0.5">
+                {editProfileModal.accountNumber} · {editProfileModal.iban}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">First Name</label>
+                <input
+                  type="text"
+                  value={editForm.firstName}
+                  onChange={(e) => setEditForm((f) => ({ ...f, firstName: e.target.value }))}
+                  placeholder="First Name"
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Last Name</label>
+                <input
+                  type="text"
+                  value={editForm.lastName}
+                  onChange={(e) => setEditForm((f) => ({ ...f, lastName: e.target.value }))}
+                  placeholder="Last Name"
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium mb-1">Email Address</label>
+              <input
+                type="email"
+                value={editForm.email}
+                onChange={(e) => setEditForm((f) => ({ ...f, email: e.target.value }))}
+                placeholder="Email"
+                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div className="rounded-xl bg-[#FFE000]/20 border border-[#FFE000] p-3.5 space-y-1.5">
+              <label className="block text-xs font-bold text-neutral-900">
+                Account Balance (EUR)
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={editForm.balanceEuros}
+                onChange={(e) => setEditForm((f) => ({ ...f, balanceEuros: e.target.value }))}
+                className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-base font-mono font-bold"
+              />
+              <div className="text-[11px] text-neutral-600">
+                Current balance: {formatEuros(editProfileModal.balanceCents)}. Changes persist immediately in Firestore.
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">Account Status</label>
+                <select
+                  value={editForm.status}
+                  onChange={(e) =>
+                    setEditForm((f) => ({ ...f, status: e.target.value as AccountStatus }))
+                  }
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                >
+                  <option value="ACTIVE">ACTIVE</option>
+                  <option value="SUSPENDED">SUSPENDED</option>
+                  <option value="CLOSED">CLOSED</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Card Plan</label>
+                <select
+                  value={editForm.cardTier}
+                  onChange={(e) =>
+                    setEditForm((f) => ({ ...f, cardTier: e.target.value as CardTier }))
+                  }
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                >
+                  <option value="CLASSIC">CLASSIC</option>
+                  <option value="MY_NIVELLE">MY_NIVELLE</option>
+                  <option value="CHROME">CHROME</option>
+                  <option value="METAL">METAL</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium mb-1">Phone</label>
+              <input
+                type="text"
+                value={editForm.phone}
+                onChange={(e) => setEditForm((f) => ({ ...f, phone: e.target.value }))}
+                placeholder="Phone"
+                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium mb-1">Street Address</label>
+              <input
+                type="text"
+                value={editForm.addressLine}
+                onChange={(e) => setEditForm((f) => ({ ...f, addressLine: e.target.value }))}
+                placeholder="Address"
+                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">Postal Code</label>
+                <input
+                  type="text"
+                  value={editForm.postalCode}
+                  onChange={(e) => setEditForm((f) => ({ ...f, postalCode: e.target.value }))}
+                  placeholder="Postal Code"
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">City</label>
+                <input
+                  type="text"
+                  value={editForm.city}
+                  onChange={(e) => setEditForm((f) => ({ ...f, city: e.target.value }))}
+                  placeholder="City"
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
@@ -1493,24 +1911,34 @@ export function AdminDashboard() {
                 type="button"
                 onClick={() => {
                   const target = editProfileModal;
+                  const snapshotForm = { ...editForm };
                   setEditProfileModal(null);
                   askConfirm({
-                    title: 'Save Customer Profile Changes',
-                    description: `Update profile for ${target.demoAccountId}? This change is recorded in the audit log.`,
+                    title: 'Save Customer Profile & Balance',
+                    description: `Save changes for ${target.accountNumber} (New balance: ${Number(
+                      snapshotForm.balanceEuros || 0
+                    ).toFixed(2)} €)?`,
                     confirmLabel: 'Save Changes',
                     action: async () => {
-                      await apiFetch(`/api/admin/customers/${target.userId}`, {
-                        method: 'PATCH',
-                        token: adminToken,
-                        body: JSON.stringify(editForm),
+                      await adminEditCustomerAndBalance(adminRecord, target, {
+                        firstName: snapshotForm.firstName,
+                        lastName: snapshotForm.lastName,
+                        email: snapshotForm.email,
+                        phone: snapshotForm.phone,
+                        addressLine: snapshotForm.addressLine,
+                        city: snapshotForm.city,
+                        postalCode: snapshotForm.postalCode,
+                        balanceEuros: Number(snapshotForm.balanceEuros),
+                        status: snapshotForm.status,
+                        cardTier: snapshotForm.cardTier,
                       });
-                      pushToast('success', 'Customer profile updated.');
+                      pushToast('success', 'Customer profile and balance saved permanently.');
                     },
                   });
                 }}
                 className="px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold"
               >
-                Continue
+                Save Changes
               </button>
             </div>
           </div>
@@ -1523,11 +1951,14 @@ export function AdminDashboard() {
           <div className="w-full max-w-md rounded-2xl bg-white border border-stone-200 p-6 space-y-4">
             <h3 className="font-display text-lg font-bold">Account Balance Adjustment</h3>
             <p className="text-xs text-neutral-600">
-              Account: <span className="font-mono font-semibold">{adjustAccount.demoAccountId}</span> (Current:{' '}
-              {formatEuros(adjustAccount.balanceCents)})
+              Account:{' '}
+              <span className="font-mono font-semibold">{adjustAccount.accountNumber}</span>{' '}
+              (Current: {formatEuros(adjustAccount.balanceCents)})
             </p>
             <div>
-              <label className="block text-xs font-medium mb-1">Signed Delta (EUR, e.g. 250 or -50)</label>
+              <label className="block text-xs font-medium mb-1">
+                Signed Delta (EUR, e.g. 250 or -50)
+              </label>
               <input
                 type="number"
                 step="0.01"
@@ -1564,14 +1995,12 @@ export function AdminDashboard() {
                   setAdjustAccount(null);
                   askConfirm({
                     title: 'Confirm Balance Adjustment',
-                    description: `Apply an adjustment of ${delta >= 0 ? '+' : ''}${delta.toFixed(2)} € to ${target.demoAccountId}?`,
+                    description: `Apply an adjustment of ${delta >= 0 ? '+' : ''}${delta.toFixed(
+                      2
+                    )} € to ${target.accountNumber}?`,
                     confirmLabel: 'Apply Adjustment',
                     action: async () => {
-                      await apiFetch(`/api/admin/accounts/${target.accountId}/adjust`, {
-                        method: 'POST',
-                        token: adminToken,
-                        body: JSON.stringify({ deltaEuros: delta, reason }),
-                      });
+                      await adminAdjustCustomerBalance(adminRecord, target, delta, reason);
                       pushToast('success', 'Balance adjustment applied.');
                     },
                   });
@@ -1601,7 +2030,7 @@ export function AdminDashboard() {
             </div>
             <div className="flex justify-between">
               <span className="text-neutral-500">Account ID</span>
-              <span className="font-mono">{selectedTx.demoAccountId}</span>
+              <span className="font-mono">{selectedTx.accountNumber}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-neutral-500">Type / Category</span>
@@ -1631,11 +2060,18 @@ export function AdminDashboard() {
         </div>
       )}
 
-      {/* Create Admin Modal */}
+      {/* Add Admin Modal */}
       {newAdminModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white border border-stone-200 p-6 space-y-4">
-            <h3 className="font-display text-lg font-bold">Create Administrator Account</h3>
+            <h3 className="font-display text-lg font-bold">Add Administrator Access</h3>
+            <input
+              type="text"
+              placeholder="Firebase User UID"
+              value={newAdminForm.uid}
+              onChange={(e) => setNewAdminForm((f) => ({ ...f, uid: e.target.value }))}
+              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-mono"
+            />
             <div className="grid grid-cols-2 gap-3">
               <input
                 type="text"
@@ -1654,27 +2090,25 @@ export function AdminDashboard() {
             </div>
             <input
               type="email"
-              placeholder="Admin Email"
+              placeholder="Google Email"
               value={newAdminForm.email}
               onChange={(e) => setNewAdminForm((f) => ({ ...f, email: e.target.value }))}
               className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
             />
             <select
               value={newAdminForm.role}
-              onChange={(e) => setNewAdminForm((f) => ({ ...f, role: e.target.value as UserRole }))}
+              onChange={(e) =>
+                setNewAdminForm((f) => ({
+                  ...f,
+                  role: e.target.value as AdminRecord['role'],
+                }))
+              }
               className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
             >
               <option value="TRANSACTION_ADMIN">TRANSACTION_ADMIN</option>
               <option value="SUPPORT_ADMIN">SUPPORT_ADMIN</option>
               <option value="SUPER_ADMIN">SUPER_ADMIN</option>
             </select>
-            <input
-              type="password"
-              placeholder="Initial Password (min 8 chars)"
-              value={newAdminForm.password}
-              onChange={(e) => setNewAdminForm((f) => ({ ...f, password: e.target.value }))}
-              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-            />
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -1687,28 +2121,34 @@ export function AdminDashboard() {
                 type="button"
                 onClick={async () => {
                   try {
-                    await apiFetch('/api/admin/users', {
-                      method: 'POST',
-                      token: adminToken,
-                      body: JSON.stringify(newAdminForm),
-                    });
+                    await adminUpsertAdminRecord(
+                      adminRecord,
+                      {
+                        uid: newAdminForm.uid,
+                        email: newAdminForm.email,
+                        firstName: newAdminForm.firstName,
+                        lastName: newAdminForm.lastName,
+                        role: newAdminForm.role,
+                        isActive: true,
+                      },
+                      true
+                    );
                     setNewAdminModal(false);
                     setNewAdminForm({
+                      uid: '',
                       firstName: '',
                       lastName: '',
                       email: '',
                       role: 'TRANSACTION_ADMIN',
-                      password: '',
                     });
-                    pushToast('success', 'Administrator account created.');
-                    await loadAllData();
+                    pushToast('success', 'Administrator record created.');
                   } catch (err: any) {
-                    pushToast('error', err.message);
+                    pushToast('error', err.message || 'Could not add admin.');
                   }
                 }}
                 className="px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold"
               >
-                Create Admin
+                Add Admin
               </button>
             </div>
           </div>
@@ -1742,7 +2182,12 @@ export function AdminDashboard() {
             />
             <select
               value={editAdminForm.role}
-              onChange={(e) => setEditAdminForm((f) => ({ ...f, role: e.target.value as UserRole }))}
+              onChange={(e) =>
+                setEditAdminForm((f) => ({
+                  ...f,
+                  role: e.target.value as AdminRecord['role'],
+                }))
+              }
               className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
             >
               <option value="TRANSACTION_ADMIN">TRANSACTION_ADMIN</option>
@@ -1770,17 +2215,25 @@ export function AdminDashboard() {
                 type="button"
                 onClick={() => {
                   const target = editAdminTarget;
+                  const formSnap = { ...editAdminForm };
                   setEditAdminTarget(null);
                   askConfirm({
                     title: 'Update Administrator Account',
                     description: `Save role and activation updates for ${target.email}?`,
                     confirmLabel: 'Save Admin Update',
                     action: async () => {
-                      await apiFetch(`/api/admin/users/${target.id}`, {
-                        method: 'PATCH',
-                        token: adminToken,
-                        body: JSON.stringify(editAdminForm),
-                      });
+                      await adminUpsertAdminRecord(
+                        adminRecord,
+                        {
+                          uid: target.uid,
+                          email: formSnap.email,
+                          firstName: formSnap.firstName,
+                          lastName: formSnap.lastName,
+                          role: formSnap.role,
+                          isActive: formSnap.isActive,
+                        },
+                        false
+                      );
                       pushToast('success', 'Administrator updated.');
                     },
                   });

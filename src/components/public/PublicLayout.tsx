@@ -14,6 +14,8 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
     navigate(to);
   };
 
+ 
+
   return (
     <div className="min-h-screen flex flex-col bg-white dark:bg-[#0D0F13] text-[#14161B] dark:text-neutral-100">
       {/* Slim Dismissible White Announcement Strip */}

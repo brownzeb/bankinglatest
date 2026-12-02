@@ -2,39 +2,52 @@ import React, { useEffect, useState } from 'react';
 import { ArrowLeft, KeyRound, Lock, Shield, UserPlus } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { signInWithGoogleAndSync } from '../../lib/firebase';
+import {
+  findOrCreateCustomerForUser,
+  resolveAdminRecord,
+  seedInitialDatabaseOnce,
+} from '../../lib/firestoreService';
 
 export function CustomerLoginPage() {
-  const { navigate, apiFetch, setCustomerSession, pushToast } = useApp();
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  const {
+    navigate,
+    authReady,
+    firebaseUser,
+    setCustomerAccount,
+    signOutAll,
+    pushToast,
+  } = useApp();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleGoogleSignIn = async () => {
     setError('');
     setLoading(true);
     try {
-      const data = await apiFetch('/api/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ email, password }),
-      });
-      setCustomerSession(data.token, data.user);
-      pushToast('success', `Welcome back, ${data.user.firstName}.`);
+      const user = await signInWithGoogleAndSync();
+      const account = await findOrCreateCustomerForUser(user);
+      setCustomerAccount(account);
+      pushToast('success', `Welcome back, ${account.firstName}.`);
       navigate('/dashboard');
     } catch (err: any) {
-      setError(err.message);
+      setError(err.message || 'Google sign-in failed.');
     } finally {
       setLoading(false);
     }
   };
 
-  const handleGoogleSync = async () => {
+  const handleContinueExisting = async () => {
+    if (!firebaseUser) return;
+    setError('');
+    setLoading(true);
     try {
-      const user = await signInWithGoogleAndSync();
-      pushToast('success', `Google profile synced (${user.email}).`);
+      const account = await findOrCreateCustomerForUser(firebaseUser);
+      setCustomerAccount(account);
+      navigate('/dashboard');
     } catch (err: any) {
-      pushToast('error', err.message || 'Google sign-in cancelled.');
+      setError(err.message || 'Unable to load customer profile.');
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -55,7 +68,7 @@ export function CustomerLoginPage() {
             Client Space
           </div>
           <p className="text-sm text-neutral-600 dark:text-neutral-400 mb-6">
-            Sign in to your Nickel everyday banking account.
+            Sign in with your Google Account to access your live Nickel account, French IBAN, and real-time card controls.
           </p>
 
           {error && (
@@ -64,60 +77,45 @@ export function CustomerLoginPage() {
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">
-                Email Address
-              </label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="name@example.fr"
-                className="w-full rounded-lg border border-stone-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#FFE000]"
-              />
-            </div>
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label className="text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                  Password
-                </label>
-                <button
-                  type="button"
-                  onClick={() => navigate('/reset-password')}
-                  className="text-xs font-medium text-neutral-600 dark:text-[#FFE000] hover:underline"
-                >
-                  Forgot password?
-                </button>
+          {authReady && firebaseUser ? (
+            <div className="space-y-3">
+              <div className="rounded-xl bg-stone-50 dark:bg-neutral-950 border border-stone-200 dark:border-neutral-800 p-4 text-sm">
+                <div className="text-xs text-neutral-500">Signed in as</div>
+                <div className="font-semibold text-neutral-950 dark:text-white mt-0.5">
+                  {firebaseUser.displayName || firebaseUser.email}
+                </div>
+                <div className="text-xs text-neutral-500 font-mono">{firebaseUser.email}</div>
               </div>
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-lg border border-stone-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#FFE000]"
-              />
+              <button
+                type="button"
+                disabled={loading}
+                onClick={handleContinueExisting}
+                className="w-full py-3 rounded-xl bg-[#FFE000] text-neutral-950 font-semibold text-sm hover:bg-[#efd200] transition-colors disabled:opacity-50"
+              >
+                {loading ? 'Opening Dashboard...' : 'Continue to Client Space'}
+              </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={async () => {
+                  await signOutAll();
+                  await handleGoogleSignIn();
+                }}
+                className="w-full py-2.5 rounded-xl border border-stone-200 dark:border-neutral-800 text-xs font-medium text-neutral-600 dark:text-neutral-400 hover:bg-stone-50 dark:hover:bg-neutral-800/60 transition-colors"
+              >
+                Switch Google Account
+              </button>
             </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-3 rounded-xl bg-[#FFE000] text-neutral-950 font-semibold text-sm hover:bg-[#efd200] transition-colors disabled:opacity-50"
-            >
-              {loading ? 'Signing in...' : 'Sign In'}
-            </button>
-          </form>
-
-          <div className="mt-5 pt-5 border-t border-stone-200 dark:border-neutral-800 space-y-2.5">
+          ) : (
             <button
               type="button"
-              onClick={handleGoogleSync}
-              className="w-full py-2.5 px-4 rounded-xl border border-stone-200 dark:border-neutral-800 text-xs font-medium text-neutral-600 dark:text-neutral-400 hover:bg-stone-50 dark:hover:bg-neutral-800/60 transition-colors"
+              disabled={loading || !authReady}
+              onClick={handleGoogleSignIn}
+              className="w-full py-3.5 rounded-xl bg-[#FFE000] text-neutral-950 font-semibold text-sm hover:bg-[#efd200] transition-colors disabled:opacity-50"
             >
-              Sync Preferences with Google Account
+              {loading ? 'Signing in...' : 'Sign in with Google'}
             </button>
-          </div>
+          )}
 
           <div className="mt-6 text-center text-xs text-neutral-600 dark:text-neutral-400">
             New to Nickel?{' '}
@@ -136,13 +134,13 @@ export function CustomerLoginPage() {
 }
 
 export function CustomerRegisterPage() {
-  const { navigate, apiFetch, setCustomerSession, pushToast } = useApp();
+  const { navigate, setCustomerAccount, pushToast } = useApp();
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
-  const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
+  const [addressLine, setAddressLine] = useState('');
+  const [postalCode, setPostalCode] = useState('');
+  const [city, setCity] = useState('');
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -150,33 +148,26 @@ export function CustomerRegisterPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (password !== confirmPassword) {
-      setError('Passwords do not match.');
-      return;
-    }
     if (!acceptedTerms) {
       setError('Please accept the Nickel General Terms & Conditions.');
       return;
     }
     setLoading(true);
     try {
-      const data = await apiFetch('/api/auth/register', {
-        method: 'POST',
-        body: JSON.stringify({
-          firstName,
-          lastName,
-          email,
-          phone,
-          password,
-          confirmPassword,
-          acceptedTerms,
-        }),
+      const user = await signInWithGoogleAndSync();
+      const account = await findOrCreateCustomerForUser(user, {
+        firstName,
+        lastName,
+        phone,
+        addressLine,
+        postalCode,
+        city,
       });
-      setCustomerSession(data.token, data.user);
+      setCustomerAccount(account);
       pushToast('success', 'Your Nickel account is ready!');
       navigate('/dashboard');
     } catch (err: any) {
-      setError(err.message);
+      setError(err.message || 'Unable to open account.');
     } finally {
       setLoading(false);
     }
@@ -202,7 +193,7 @@ export function CustomerRegisterPage() {
             </h1>
           </div>
           <p className="text-sm text-neutral-600 dark:text-neutral-400 mb-6">
-            Receive an instant French IBAN (FR76) and Mastercard, ready to fund and use right away.
+            Receive an instant French IBAN (FR76) and Mastercard backed by your real-time Nickel profile.
           </p>
 
           {error && (
@@ -236,17 +227,6 @@ export function CustomerRegisterPage() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium mb-1.5">Email Address</label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="w-full rounded-lg border border-stone-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#FFE000]"
-              />
-            </div>
-
-            <div>
               <label className="block text-xs font-medium mb-1.5">Phone Number</label>
               <input
                 type="tel"
@@ -258,26 +238,38 @@ export function CustomerRegisterPage() {
               />
             </div>
 
+            <div>
+              <label className="block text-xs font-medium mb-1.5">Street Address</label>
+              <input
+                type="text"
+                required
+                placeholder="18 Rue de Rivoli"
+                value={addressLine}
+                onChange={(e) => setAddressLine(e.target.value)}
+                className="w-full rounded-lg border border-stone-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#FFE000]"
+              />
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-medium mb-1.5">Password (min 8 chars)</label>
+                <label className="block text-xs font-medium mb-1.5">Postal Code</label>
                 <input
-                  type="password"
+                  type="text"
                   required
-                  minLength={8}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="75004"
+                  value={postalCode}
+                  onChange={(e) => setPostalCode(e.target.value)}
                   className="w-full rounded-lg border border-stone-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#FFE000]"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium mb-1.5">Confirm Password</label>
+                <label className="block text-xs font-medium mb-1.5">City</label>
                 <input
-                  type="password"
+                  type="text"
                   required
-                  minLength={8}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Paris"
+                  value={city}
+                  onChange={(e) => setCity(e.target.value)}
                   className="w-full rounded-lg border border-stone-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#FFE000]"
                 />
               </div>
@@ -300,7 +292,7 @@ export function CustomerRegisterPage() {
               disabled={loading}
               className="w-full py-3 rounded-xl bg-[#FFE000] text-neutral-950 font-semibold text-sm hover:bg-[#efd200] transition-colors disabled:opacity-50"
             >
-              {loading ? 'Creating Account...' : 'Create Account'}
+              {loading ? 'Creating Account...' : 'Create Account with Google'}
             </button>
           </form>
 
@@ -321,55 +313,7 @@ export function CustomerRegisterPage() {
 }
 
 export function PasswordResetPage() {
-  const { navigate, apiFetch, pushToast } = useApp();
-  const [step, setStep] = useState<'request' | 'confirm'>('request');
-  const [email, setEmail] = useState('');
-  const [issuedCode, setIssuedCode] = useState<string | null>(null);
-  const [code, setCode] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-
-  const handleRequest = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-    try {
-      const res = await apiFetch('/api/auth/request-reset', {
-        method: 'POST',
-        body: JSON.stringify({ email }),
-      });
-      if (res.resetCode) {
-        setIssuedCode(res.resetCode);
-        setCode(res.resetCode);
-      }
-      setStep('confirm');
-      pushToast('info', res.message);
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleConfirm = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-    try {
-      await apiFetch('/api/auth/confirm-reset', {
-        method: 'POST',
-        body: JSON.stringify({ email, code, newPassword, confirmPassword }),
-      });
-      pushToast('success', 'Password reset complete. You can now sign in.');
-      navigate('/login');
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const { navigate } = useApp();
 
   return (
     <div className="min-h-screen bg-stone-50 dark:bg-[#0D0F13] flex flex-col justify-center px-6 py-12">
@@ -383,90 +327,21 @@ export function PasswordResetPage() {
           <span>Back to Client Login</span>
         </button>
 
-        <div className="rounded-2xl bg-white dark:bg-neutral-900 border border-stone-200 dark:border-neutral-800 p-8 shadow-sm">
-          <div className="flex items-center gap-2.5 mb-2">
+        <div className="rounded-2xl bg-white dark:bg-neutral-900 border border-stone-200 dark:border-neutral-800 p-8 shadow-sm space-y-4">
+          <div className="flex items-center gap-2.5">
             <KeyRound className="h-5 w-5 text-neutral-950 dark:text-[#FFE000]" />
-            <h1 className="font-display text-2xl font-extrabold">Reset Customer Password</h1>
+            <h1 className="font-display text-2xl font-extrabold">Google Account Security</h1>
           </div>
-          <p className="text-sm text-neutral-600 dark:text-neutral-400 mb-6">
-            Request a one-time verification code to securely set a new account password.
+          <p className="text-sm text-neutral-600 dark:text-neutral-400">
+            Nickel uses verified Google Sign-In for account authentication. Manage or recover your password directly through your Google Account settings.
           </p>
-
-          {error && (
-            <div className="mb-4 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 px-4 py-3 text-sm text-red-700 dark:text-red-300">
-              {error}
-            </div>
-          )}
-
-          {step === 'request' ? (
-            <form onSubmit={handleRequest} className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium mb-1.5">Customer Email</label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full rounded-lg border border-stone-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#FFE000]"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full py-3 rounded-xl bg-[#FFE000] text-neutral-950 font-semibold text-sm"
-              >
-                {loading ? 'Generating Code...' : 'Request Reset Code'}
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={handleConfirm} className="space-y-4">
-              {issuedCode && (
-                <div className="rounded-lg bg-stone-100 dark:bg-neutral-800 px-3.5 py-2.5 text-xs">
-                  One-Time Verification Code:{' '}
-                  <span className="font-mono font-bold">{issuedCode}</span>
-                </div>
-              )}
-              <div>
-                <label className="block text-xs font-medium mb-1.5">One-Time Reset Code</label>
-                <input
-                  type="text"
-                  required
-                  value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                  className="w-full rounded-lg border border-stone-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 px-3.5 py-2.5 text-sm font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1.5">New Password</label>
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  className="w-full rounded-lg border border-stone-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 px-3.5 py-2.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1.5">Confirm New Password</label>
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="w-full rounded-lg border border-stone-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 px-3.5 py-2.5 text-sm"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full py-3 rounded-xl bg-[#FFE000] text-neutral-950 font-semibold text-sm"
-              >
-                {loading ? 'Updating Password...' : 'Confirm Password Reset'}
-              </button>
-            </form>
-          )}
+          <button
+            type="button"
+            onClick={() => navigate('/login')}
+            className="w-full py-3 rounded-xl bg-[#FFE000] text-neutral-950 font-semibold text-sm"
+          >
+            Go to Sign In
+          </button>
         </div>
       </div>
     </div>
@@ -474,69 +349,48 @@ export function PasswordResetPage() {
 }
 
 export function AdminLoginPage() {
-  const { navigate, apiFetch, setAdminSession, pushToast } = useApp();
-  const [checking, setChecking] = useState(true);
-  const [needsSetup, setNeedsSetup] = useState(false);
-  const [email, setEmail] = useState('');
-  const [firstName, setFirstName] = useState('Super');
-  const [lastName, setLastName] = useState('Administrator');
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
+  const {
+    navigate,
+    authReady,
+    firebaseUser,
+    setAdminRecord,
+    signOutAll,
+    pushToast,
+  } = useApp();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
+    if (!authReady || !firebaseUser) return;
     let active = true;
-    apiFetch<{ needsSetup: boolean; suggestedEmail: string }>('/api/admin/bootstrap-status')
-      .then((res) => {
-        if (!active) return;
-        setNeedsSetup(res.needsSetup);
-        if (res.needsSetup && res.suggestedEmail) {
-          setEmail(res.suggestedEmail);
-        }
+    resolveAdminRecord(firebaseUser)
+      .then(async (adm) => {
+        if (!active || !adm) return;
+        await seedInitialDatabaseOnce(adm).catch(() => {});
+        setAdminRecord(adm);
       })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setChecking(false);
-      });
+      .catch(() => {});
     return () => {
       active = false;
     };
-  }, [apiFetch]);
+  }, [authReady, firebaseUser, setAdminRecord]);
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleGoogleAdminLogin = async () => {
     setError('');
     setLoading(true);
     try {
-      const data = await apiFetch('/api/admin/login', {
-        method: 'POST',
-        body: JSON.stringify({ email, password }),
-      });
-      setAdminSession(data.token, data.user);
-      pushToast('success', `Admin session active (${data.user.role}).`);
+      const user = await signInWithGoogleAndSync();
+      const adm = await resolveAdminRecord(user);
+      if (!adm) {
+        setError(`Account ${user.email} does not have administrator privileges.`);
+        return;
+      }
+      await seedInitialDatabaseOnce(adm);
+      setAdminRecord(adm);
+      pushToast('success', `Admin session active (${adm.role}).`);
       navigate('/admin');
     } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleBootstrap = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-    try {
-      const data = await apiFetch('/api/admin/bootstrap', {
-        method: 'POST',
-        body: JSON.stringify({ email, firstName, lastName, password, confirmPassword }),
-      });
-      setAdminSession(data.token, data.user);
-      pushToast('success', 'Super Admin account initialized and signed in.');
-      navigate('/admin');
-    } catch (err: any) {
-      setError(err.message);
+      setError(err.message || 'Administrator sign-in failed.');
     } finally {
       setLoading(false);
     }
@@ -554,138 +408,79 @@ export function AdminLoginPage() {
           <span>Return to public site</span>
         </button>
 
-        <div className="rounded-2xl bg-[#151821] border border-neutral-800 p-8 shadow-2xl">
-          <div className="flex items-center gap-3 mb-2">
+        <div className="rounded-2xl bg-[#151821] border border-neutral-800 p-8 shadow-2xl space-y-5">
+          <div className="flex items-center gap-3">
             <div className="h-9 w-9 rounded-xl bg-[#FFE000] text-neutral-950 flex items-center justify-center">
               <Shield className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="font-display text-xl font-extrabold">
-                {needsSetup ? 'Initialize Super Admin' : 'Nickel Admin Console'}
-              </h1>
+              <h1 className="font-display text-xl font-extrabold">Nickel Admin Console</h1>
               <p className="text-xs text-neutral-400">
-                Nickel Operations &amp; Compliance · Role-Based Access
+                Nickel Operations &amp; Compliance · Real-Time Database
               </p>
             </div>
           </div>
 
-          {checking ? (
-            <div className="py-10 text-center text-sm text-neutral-400">
-              Checking console status...
+          {error && (
+            <div className="rounded-lg bg-red-950/60 border border-red-900 px-3.5 py-2.5 text-xs text-red-300">
+              {error}
             </div>
-          ) : needsSetup ? (
-            <form onSubmit={handleBootstrap} className="mt-6 space-y-4">
-              <div className="rounded-lg bg-neutral-900 border border-neutral-800 p-3.5 text-xs text-neutral-300 leading-relaxed">
-                First-run setup: configure your Super Admin credentials once. After setup, this initializer locks permanently.
-              </div>
-              {error && (
-                <div className="rounded-lg bg-red-950/60 border border-red-900 px-3.5 py-2.5 text-xs text-red-300">
-                  {error}
-                </div>
-              )}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs text-neutral-300 mb-1">First Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={firstName}
-                    onChange={(e) => setFirstName(e.target.value)}
-                    className="w-full rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2 text-sm text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs text-neutral-300 mb-1">Last Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={lastName}
-                    onChange={(e) => setLastName(e.target.value)}
-                    className="w-full rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2 text-sm text-white"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-xs text-neutral-300 mb-1">Super Admin Email</label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-neutral-300 mb-1">Initial Password (min 8 chars)</label>
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label className="block text-xs text-neutral-300 mb-1">Confirm Password</label>
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="w-full rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2 text-sm text-white"
-                />
+          )}
+
+          {authReady && firebaseUser ? (
+            <div className="space-y-3">
+              <div className="rounded-xl bg-neutral-900 border border-neutral-800 p-4 text-xs space-y-1">
+                <div className="text-neutral-400">Authenticated Google Account</div>
+                <div className="font-semibold text-white text-sm">{firebaseUser.email}</div>
               </div>
               <button
-                type="submit"
+                type="button"
                 disabled={loading}
-                className="w-full py-3 rounded-xl bg-[#FFE000] text-neutral-950 font-semibold text-sm hover:bg-[#efd200] transition-colors"
-              >
-                {loading ? 'Initializing Console...' : 'Claim & Enter Admin Console'}
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={handleLogin} className="mt-6 space-y-4">
-              {error && (
-                <div className="rounded-lg bg-red-950/60 border border-red-900 px-3.5 py-2.5 text-xs text-red-300">
-                  {error}
-                </div>
-              )}
-              <div>
-                <label className="block text-xs font-medium text-neutral-300 mb-1.5">
-                  Administrator Email
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="operations@nickel.fr"
-                  className="w-full rounded-lg border border-neutral-700 bg-neutral-950 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:ring-2 focus:ring-[#FFE000]"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-neutral-300 mb-1.5">
-                  Password
-                </label>
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full rounded-lg border border-neutral-700 bg-neutral-950 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:ring-2 focus:ring-[#FFE000]"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={loading}
-                className="w-full py-3 rounded-xl bg-[#FFE000] text-neutral-950 font-semibold text-sm hover:bg-[#efd200] transition-colors flex items-center justify-center gap-2"
+                onClick={async () => {
+                  setError('');
+                  setLoading(true);
+                  try {
+                    const adm = await resolveAdminRecord(firebaseUser);
+                    if (!adm) {
+                      setError(`Account ${firebaseUser.email} does not have administrator privileges.`);
+                      return;
+                    }
+                    await seedInitialDatabaseOnce(adm);
+                    setAdminRecord(adm);
+                    navigate('/admin');
+                  } catch (err: any) {
+                    setError(err.message);
+                  } finally {
+                    setLoading(false);
+                  }
+                }}
+                className="w-full py-3 rounded-xl bg-[#FFE000] text-neutral-950 font-semibold text-sm hover:bg-[#efd200] transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 <Lock className="h-4 w-4" />
-                <span>{loading ? 'Verifying...' : 'Sign In to Admin Console'}</span>
+                <span>{loading ? 'Verifying...' : 'Enter Admin Console'}</span>
               </button>
-            </form>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={async () => {
+                  await signOutAll();
+                  await handleGoogleAdminLogin();
+                }}
+                className="w-full py-2.5 rounded-xl border border-neutral-700 text-xs font-medium text-neutral-300 hover:bg-neutral-800"
+              >
+                Sign in with a different Google account
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={loading || !authReady}
+              onClick={handleGoogleAdminLogin}
+              className="w-full py-3.5 rounded-xl bg-[#FFE000] text-neutral-950 font-semibold text-sm hover:bg-[#efd200] transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+            >
+              <Lock className="h-4 w-4" />
+              <span>{loading ? 'Verifying...' : 'Sign In with Google'}</span>
+            </button>
           )}
         </div>
       </div>

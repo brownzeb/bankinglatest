@@ -2,10 +2,12 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
 import {
   doc,
+  getDoc,
   getDocFromServer,
   getFirestore,
   serverTimestamp,
   setDoc,
+  updateDoc,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -85,19 +87,28 @@ export async function signInWithGoogleAndSync() {
   const cred = await signInWithPopup(auth, googleAuthProvider);
   const user = cred.user;
   const userPath = `users/${user.uid}`;
+  const userRef = doc(db, 'users', user.uid);
+  const cleanEmail = (user.email || '').slice(0, 200);
+  const cleanName = (user.displayName || 'Nickel User').slice(0, 120);
+
   try {
-    await setDoc(
-      doc(db, 'users', user.uid),
-      {
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) {
+      await setDoc(userRef, {
         uid: user.uid,
-        email: (user.email || '').slice(0, 200),
-        displayName: (user.displayName || 'Nickel User').slice(0, 120),
+        email: cleanEmail,
+        displayName: cleanName,
         role: 'CUSTOMER',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+      });
+    } else {
+      await updateDoc(userRef, {
+        email: cleanEmail,
+        displayName: cleanName,
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, userPath);
   }
@@ -106,21 +117,27 @@ export async function signInWithGoogleAndSync() {
 
 export async function syncFirebasePreferences(balanceHidden: boolean, theme: 'light' | 'dark') {
   const user = auth.currentUser;
-  if (!user) return;
+  if (!user || !user.emailVerified) return;
   const path = `demoProfiles/${user.uid}`;
+  const prefRef = doc(db, 'demoProfiles', user.uid);
   try {
-    await setDoc(
-      doc(db, 'demoProfiles', user.uid),
-      {
+    const snap = await getDoc(prefRef);
+    if (!snap.exists()) {
+      await setDoc(prefRef, {
         ownerUid: user.uid,
         preferredCurrency: 'EUR',
         balanceHidden,
         theme,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+      });
+    } else {
+      await updateDoc(prefRef, {
+        balanceHidden,
+        theme,
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }

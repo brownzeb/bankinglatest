@@ -18,6 +18,7 @@ import {
   Store,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { submitSupportInquiry } from '../../lib/firestoreService';
 
 const CARDS_IMG = '/src/assets/images/card_metal_showcase_1796129106517.jpg';
 const TABAC_IMG = '/src/assets/images/point_of_sale_tabac_1796129105983.jpg';
@@ -1250,7 +1251,7 @@ export function HelpPage() {
 
 // 7. CONTACT PAGE
 export function ContactPage() {
-  const { apiFetch, pushToast } = useApp();
+  const { apiFetch, pushToast, firebaseUser } = useApp();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [topic, setTopic] = useState('Account & Card Support');
@@ -1264,10 +1265,14 @@ export function ContactPage() {
     setError('');
     setSubmitting(true);
     try {
-      await apiFetch('/api/contact', {
-        method: 'POST',
-        body: JSON.stringify({ name, email, topic, message }),
-      });
+      if (firebaseUser) {
+        await submitSupportInquiry(firebaseUser.uid, { name, email, topic, message });
+      } else {
+        await apiFetch('/api/contact', {
+          method: 'POST',
+          body: JSON.stringify({ name, email, topic, message }),
+        });
+      }
       setSubmitted(true);
       pushToast('success', 'Support inquiry submitted.');
     } catch (err: any) {

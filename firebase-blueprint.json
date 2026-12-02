@@ -80,12 +80,463 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "firstName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "lastName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "role": {
+          "type": "string",
+          "enum": ["SUPER_ADMIN", "TRANSACTION_ADMIN", "SUPPORT_ADMIN"]
+        },
+        "isActive": {
+          "type": "boolean"
+        },
         "grantedAt": {
           "type": "string",
           "format": "date-time"
         }
       },
       "required": ["uid", "grantedAt"]
+    },
+    "CustomerAccount": {
+      "title": "CustomerAccount",
+      "description": "Persistent real-time customer profile, French IBAN, card configuration, and EUR balance.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "accountNumber": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 40
+        },
+        "firstName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "lastName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "iban": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 45
+        },
+        "bic": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 15
+        },
+        "balanceCents": {
+          "type": "integer"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["EUR"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ACTIVE", "SUSPENDED", "CLOSED"]
+        },
+        "cardTier": {
+          "type": "string",
+          "enum": ["CLASSIC", "MY_NIVELLE", "CHROME", "METAL"]
+        },
+        "cardLast4": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 4
+        },
+        "cardExpiry": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5
+        },
+        "cardCvv": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 4
+        },
+        "cardFrozen": {
+          "type": "boolean"
+        },
+        "contactlessEnabled": {
+          "type": "boolean"
+        },
+        "onlinePaymentsEnabled": {
+          "type": "boolean"
+        },
+        "monthlyLimitCents": {
+          "type": "integer"
+        },
+        "addressLine": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "postalCode": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "lastTxId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "accountNumber",
+        "firstName",
+        "lastName",
+        "email",
+        "phone",
+        "iban",
+        "bic",
+        "balanceCents",
+        "currency",
+        "status",
+        "cardTier",
+        "cardLast4",
+        "cardExpiry",
+        "cardCvv",
+        "cardFrozen",
+        "contactlessEnabled",
+        "onlinePaymentsEnabled",
+        "monthlyLimitCents",
+        "addressLine",
+        "city",
+        "postalCode",
+        "isActive",
+        "lastTxId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BankTransaction": {
+      "title": "BankTransaction",
+      "description": "Real-time banking operation or admin balance adjustment.",
+      "type": "object",
+      "properties": {
+        "txCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 40
+        },
+        "customerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "customerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "accountNumber": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 40
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 130
+        },
+        "type": {
+          "type": "string",
+          "enum": ["DEPOSIT", "WITHDRAWAL", "CARD_PAYMENT", "SEPA_TRANSFER", "BALANCE_ADJUSTMENT", "DEMO_ADJUSTMENT"]
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "amountCents": {
+          "type": "integer"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["EUR"]
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "merchantOrCounterparty": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "APPROVED", "REJECTED", "CANCELLED"]
+        },
+        "reviewedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "reviewedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "reviewNote": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "recipientCustomerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "txCode",
+        "customerId",
+        "ownerUid",
+        "customerEmail",
+        "accountNumber",
+        "customerName",
+        "type",
+        "category",
+        "amountCents",
+        "currency",
+        "description",
+        "merchantOrCounterparty",
+        "status",
+        "reviewedByUid",
+        "reviewedByName",
+        "reviewNote",
+        "recipientCustomerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomerNotification": {
+      "title": "CustomerNotification",
+      "description": "Account and transaction notifications for customers.",
+      "type": "object",
+      "properties": {
+        "customerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "customerEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "category": {
+          "type": "string",
+          "enum": ["TRANSACTION", "SECURITY", "ACCOUNT"]
+        },
+        "isRead": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "customerId",
+        "ownerUid",
+        "customerEmail",
+        "title",
+        "message",
+        "category",
+        "isRead",
+        "createdAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable append-only audit log of administrative actions.",
+      "type": "object",
+      "properties": {
+        "adminUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "adminEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "adminName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "adminRole": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "targetType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "previousValue": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "newValue": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "result": {
+          "type": "string",
+          "enum": ["SUCCESS", "FAILURE"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "adminUid",
+        "adminEmail",
+        "adminName",
+        "adminRole",
+        "action",
+        "targetType",
+        "targetId",
+        "previousValue",
+        "newValue",
+        "result",
+        "createdAt"
+      ]
+    },
+    "ContactMessage": {
+      "title": "ContactMessage",
+      "description": "Customer support inquiry message.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "message": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "name", "email", "topic", "message", "createdAt"]
+    },
+    "SystemState": {
+      "title": "SystemState",
+      "description": "One-time initialization state marker.",
+      "type": "object",
+      "properties": {
+        "seeded": {
+          "type": "boolean"
+        },
+        "seededAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["seeded", "seededAt"]
     },
     "HealthPing": {
       "title": "HealthPing",
@@ -111,7 +562,31 @@
     },
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminMarker" },
-      "description": "Admin directory marker (read-only to owner/admin, no client self-promotion)."
+      "description": "Admin directory marker managed by bootstrapped Super Admin."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/CustomerAccount" },
+      "description": "Real-time customer profiles, IBANs, card controls, and EUR balances."
+    },
+    "/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/BankTransaction" },
+      "description": "Real-time ledger of deposits, card payments, SEPA transfers, and balance adjustments."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/CustomerNotification" },
+      "description": "Real-time notifications for customer accounts."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable append-only administrative audit logs."
+    },
+    "/contactMessages/{msgId}": {
+      "schema": { "$ref": "#/entities/ContactMessage" },
+      "description": "Authenticated customer support inquiries."
+    },
+    "/system/{docId}": {
+      "schema": { "$ref": "#/entities/SystemState" },
+      "description": "System initialization marker."
     },
     "/test/{docId}": {
       "schema": { "$ref": "#/entities/HealthPing" },

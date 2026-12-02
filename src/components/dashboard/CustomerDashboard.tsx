@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -11,22 +11,32 @@ import {
   Home,
   LayoutDashboard,
   ListOrdered,
-  Lock,
   LogOut,
   Menu,
   Moon,
   PieChart,
   Plus,
-  RefreshCw,
   Settings,
+  ShieldCheck,
   Sun,
   User,
   X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { DemoAccount, DemoNotification, DemoTransaction } from '../../types/banking';
+import { BankTransaction, CustomerAccount, CustomerNotification } from '../../types/banking';
 import { formatEuros } from '../ui/ConfirmDialog';
 import { syncFirebasePreferences } from '../../lib/firebase';
+import {
+  createCustomerOperation,
+  findOrCreateCustomerForUser,
+  markNotificationsRead,
+  subscribeCustomerAccount,
+  subscribeCustomerNotifications,
+  subscribeCustomerTransactions,
+  submitSupportInquiry,
+  updateCustomerCardControls,
+  updateOwnCustomerProfile,
+} from '../../lib/firestoreService';
 
 type CustomerTab =
   | 'overview'
@@ -38,8 +48,8 @@ type CustomerTab =
   | 'settings'
   | 'help';
 
-function StatusTextBadge({ status }: { status: DemoTransaction['status'] }) {
-  const styles: Record<DemoTransaction['status'], string> = {
+function StatusTextBadge({ status }: { status: BankTransaction['status'] }) {
+  const styles: Record<BankTransaction['status'], string> = {
     APPROVED: 'text-emerald-700 dark:text-emerald-400',
     PENDING: 'text-amber-700 dark:text-amber-400',
     REJECTED: 'text-red-700 dark:text-red-400',
@@ -50,24 +60,24 @@ function StatusTextBadge({ status }: { status: DemoTransaction['status'] }) {
 
 export function CustomerDashboard() {
   const {
-    customerToken,
-    customerUser,
-    setCustomerSession,
+    authReady,
+    firebaseUser,
+    customerAccount,
+    setCustomerAccount,
+    signOutAll,
     navigate,
-    apiFetch,
     theme,
     toggleTheme,
     pushToast,
-    firebaseUser,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<CustomerTab>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [hideBalance, setHideBalance] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [account, setAccount] = useState<DemoAccount | null>(null);
-  const [transactions, setTransactions] = useState<DemoTransaction[]>([]);
-  const [notifications, setNotifications] = useState<DemoNotification[]>([]);
+  const [account, setAccount] = useState<CustomerAccount | null>(customerAccount);
+  const [transactions, setTransactions] = useState<BankTransaction[]>([]);
+  const [notifications, setNotifications] = useState<CustomerNotification[]>([]);
 
   // Filters
   const [txQuery, setTxQuery] = useState('');
@@ -95,46 +105,83 @@ export function CustomerDashboard() {
   const [postalCode, setPostalCode] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
-  // Password form
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [savingPass, setSavingPass] = useState(false);
-
   // Support ticket
   const [helpMessage, setHelpMessage] = useState('');
   const [sendingHelp, setSendingHelp] = useState(false);
 
-  const loadOverview = useCallback(async () => {
-    if (!customerToken) return;
-    setLoading(true);
-    try {
-      const res = await apiFetch<{
-        account: DemoAccount;
-        transactions: DemoTransaction[];
-        notifications: DemoNotification[];
-      }>('/api/customer/overview', { token: customerToken });
-      setAccount(res.account);
-      setTransactions(res.transactions);
-      setNotifications(res.notifications);
-      setAddressLine(res.account.addressLine);
-      setCity(res.account.city);
-      setPostalCode(res.account.postalCode);
-      setPhone(customerUser?.phone || '');
-    } catch (err: any) {
-      pushToast('error', err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [apiFetch, customerToken, customerUser?.phone, pushToast]);
-
   useEffect(() => {
-    if (!customerToken || !customerUser) {
+    if (!authReady) return;
+    if (!firebaseUser) {
       navigate('/login');
       return;
     }
-    loadOverview();
-  }, [customerToken, customerUser, navigate, loadOverview]);
+
+    let unsubAcc: (() => void) | null = null;
+    let unsubTx: (() => void) | null = null;
+    let unsubNotif: (() => void) | null = null;
+    let active = true;
+
+    (async () => {
+      try {
+        const resolved = customerAccount || (await findOrCreateCustomerForUser(firebaseUser));
+        if (!active) return;
+        setCustomerAccount(resolved);
+        setAccount(resolved);
+        setPhone(resolved.phone);
+        setAddressLine(resolved.addressLine);
+        setCity(resolved.city);
+        setPostalCode(resolved.postalCode);
+
+        unsubAcc = subscribeCustomerAccount(resolved.id, (liveAcc) => {
+          if (!active) return;
+          if (!liveAcc) {
+            setAccount(null);
+            setCustomerAccount(null);
+            pushToast('info', 'This customer account has been removed.');
+            navigate('/login');
+            return;
+          }
+          setAccount(liveAcc);
+          setCustomerAccount(liveAcc);
+          setPhone(liveAcc.phone);
+          setAddressLine(liveAcc.addressLine);
+          setCity(liveAcc.city);
+          setPostalCode(liveAcc.postalCode);
+          setLoading(false);
+        });
+
+        unsubTx = subscribeCustomerTransactions(
+          firebaseUser.uid,
+          firebaseUser.email,
+          (liveTxs) => {
+            if (active) setTransactions(liveTxs);
+          }
+        );
+
+        unsubNotif = subscribeCustomerNotifications(
+          firebaseUser.uid,
+          firebaseUser.email,
+          (liveNotifs) => {
+            if (active) setNotifications(liveNotifs);
+          }
+        );
+
+        setLoading(false);
+      } catch (err: any) {
+        if (active) {
+          pushToast('error', err.message || 'Unable to load account.');
+          setLoading(false);
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+      if (unsubAcc) unsubAcc();
+      if (unsubTx) unsubTx();
+      if (unsubNotif) unsubNotif();
+    };
+  }, [authReady, firebaseUser, navigate, pushToast]);
 
   const handleToggleBalance = () => {
     const next = !hideBalance;
@@ -145,39 +192,30 @@ export function CustomerDashboard() {
   };
 
   const handleLogout = async () => {
-    if (customerToken) {
-      await apiFetch('/api/auth/logout', { method: 'POST', token: customerToken }).catch(() => {});
-    }
-    setCustomerSession(null, null);
+    await signOutAll();
     navigate('/');
   };
 
   const handleSimulateTx = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!account) return;
     setSimBusy(true);
     try {
-      const res = await apiFetch<{ txCode: string; status: string; internalTransfer?: boolean }>('/api/customer/transactions', {
-        method: 'POST',
-        token: customerToken,
-        body: JSON.stringify({
-          type: simType,
-          amountEuros: Number(simAmount),
-          counterparty: simParty,
-          recipientIban: simType === 'SEPA_TRANSFER' ? simRecipientIban : undefined,
-          description: simDesc,
-          category: simCat,
-          requireApproval: simRequireApproval,
-        }),
+      const res = await createCustomerOperation(account, {
+        type: simType,
+        amountEuros: Number(simAmount),
+        counterparty: simParty,
+        recipientIban: simType === 'SEPA_TRANSFER' ? simRecipientIban : undefined,
+        description: simDesc,
+        category: simCat,
+        requireApproval: simRequireApproval,
       });
       pushToast(
         res.status === 'PENDING' ? 'info' : 'success',
-        res.internalTransfer && res.status === 'APPROVED'
-          ? `Transfer ${res.txCode} settled directly to recipient IBAN.`
-          : `Operation ${res.txCode} recorded (${res.status}).`
+        `Operation ${res.txCode} recorded (${res.status}).`
       );
       setSimModalOpen(false);
       setSimRecipientIban('');
-      await loadOverview();
     } catch (err: any) {
       pushToast('error', err.message);
     } finally {
@@ -185,14 +223,17 @@ export function CustomerDashboard() {
     }
   };
 
-  const handleCardPatch = async (patch: Partial<DemoAccount>) => {
+  const handleCardPatch = async (
+    patch: Partial<
+      Pick<
+        CustomerAccount,
+        'cardFrozen' | 'contactlessEnabled' | 'onlinePaymentsEnabled' | 'cardTier' | 'monthlyLimitCents'
+      >
+    >
+  ) => {
+    if (!account) return;
     try {
-      await apiFetch('/api/customer/card', {
-        method: 'PATCH',
-        token: customerToken,
-        body: JSON.stringify(patch),
-      });
-      setAccount((prev) => (prev ? { ...prev, ...patch } : prev));
+      await updateCustomerCardControls(account.id, patch);
       pushToast('success', 'Card control updated.');
     } catch (err: any) {
       pushToast('error', err.message);
@@ -201,15 +242,16 @@ export function CustomerDashboard() {
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!account) return;
     setSavingProfile(true);
     try {
-      await apiFetch('/api/customer/profile', {
-        method: 'PATCH',
-        token: customerToken,
-        body: JSON.stringify({ phone, addressLine, city, postalCode }),
+      await updateOwnCustomerProfile(account.id, {
+        phone,
+        addressLine,
+        city,
+        postalCode,
       });
       pushToast('success', 'Profile details saved.');
-      await loadOverview();
     } catch (err: any) {
       pushToast('error', err.message);
     } finally {
@@ -217,33 +259,9 @@ export function CustomerDashboard() {
     }
   };
 
-  const handleChangePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingPass(true);
-    try {
-      const res = await apiFetch('/api/customer/change-password', {
-        method: 'POST',
-        token: customerToken,
-        body: JSON.stringify({ currentPassword, newPassword, confirmPassword }),
-      });
-      pushToast('success', res.message);
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-    } catch (err: any) {
-      pushToast('error', err.message);
-    } finally {
-      setSavingPass(false);
-    }
-  };
-
   const handleMarkNotificationsRead = async () => {
     try {
-      await apiFetch('/api/customer/notifications/read-all', {
-        method: 'POST',
-        token: customerToken,
-      });
-      setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+      await markNotificationsRead(notifications);
     } catch (err: any) {
       pushToast('error', err.message);
     }
@@ -268,7 +286,13 @@ export function CustomerDashboard() {
   const spendingByCategory = useMemo(() => {
     const map = new Map<string, number>();
     transactions
-      .filter((t) => t.status === 'APPROVED' && t.type !== 'DEPOSIT' && t.type !== 'DEMO_ADJUSTMENT')
+      .filter(
+        (t) =>
+          t.status === 'APPROVED' &&
+          t.type !== 'DEPOSIT' &&
+          t.type !== 'BALANCE_ADJUSTMENT' &&
+          t.type !== 'DEMO_ADJUSTMENT'
+      )
       .forEach((t) => {
         map.set(t.category, (map.get(t.category) || 0) + t.amountCents);
       });
@@ -386,10 +410,10 @@ export function CustomerDashboard() {
             </button>
             <div>
               <div className="text-sm font-semibold">
-                {customerUser?.firstName} {customerUser?.lastName}
+                {account ? `${account.firstName} ${account.lastName}` : firebaseUser?.displayName || 'Nickel Client'}
               </div>
               <div className="text-xs text-neutral-500 font-mono">
-                {account?.demoAccountId || 'Loading...'} · {account?.status || 'ACTIVE'}
+                {account?.accountNumber || 'Loading...'} · {account?.status || 'ACTIVE'}
               </div>
             </div>
           </div>
@@ -414,7 +438,8 @@ export function CustomerDashboard() {
             <button
               type="button"
               onClick={() => setSimModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold hover:bg-[#efd200] whitespace-nowrap"
+              disabled={!account || account.status !== 'ACTIVE'}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold hover:bg-[#efd200] whitespace-nowrap disabled:opacity-50"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>New Operation</span>
@@ -423,7 +448,7 @@ export function CustomerDashboard() {
         </header>
 
         <main className="flex-1 p-6 max-w-[1180px] w-full mx-auto">
-          {loading ? (
+          {loading || !account ? (
             <div className="space-y-4">
               <div className="h-36 rounded-2xl bg-stone-200 dark:bg-neutral-800 animate-pulse" />
               <div className="h-64 rounded-2xl bg-stone-200 dark:bg-neutral-800 animate-pulse" />
@@ -431,7 +456,7 @@ export function CustomerDashboard() {
           ) : (
             <>
               {/* OVERVIEW */}
-              {activeTab === 'overview' && account && (
+              {activeTab === 'overview' && (
                 <div className="space-y-6">
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                     <div className="lg:col-span-7 rounded-2xl bg-[#111318] text-white p-7 flex flex-col justify-between border border-neutral-800">
@@ -444,14 +469,9 @@ export function CustomerDashboard() {
                             {formatEuros(account.balanceCents, hideBalance)}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={loadOverview}
-                          className="p-2 rounded-lg border border-neutral-700 text-neutral-300 hover:bg-neutral-800"
-                          aria-label="Refresh overview"
-                        >
-                          <RefreshCw className="h-4 w-4" />
-                        </button>
+                        <span className="text-[11px] font-mono text-emerald-400 bg-emerald-950/60 border border-emerald-800/60 px-2.5 py-1 rounded-md">
+                          LIVE SYNC
+                        </span>
                       </div>
 
                       <div className="mt-8 pt-5 border-t border-neutral-800 flex flex-wrap items-center justify-between gap-4">
@@ -620,7 +640,7 @@ export function CustomerDashboard() {
                         <option value="CARD_PAYMENT">Card Payment</option>
                         <option value="SEPA_TRANSFER">SEPA Transfer</option>
                         <option value="WITHDRAWAL">Withdrawal</option>
-                        <option value="DEMO_ADJUSTMENT">Balance Adjustment</option>
+                        <option value="BALANCE_ADJUSTMENT">Balance Adjustment</option>
                       </select>
                       <select
                         value={txStatusFilter}
@@ -717,7 +737,7 @@ export function CustomerDashboard() {
               )}
 
               {/* MY CARD */}
-              {activeTab === 'card' && account && (
+              {activeTab === 'card' && (
                 <div className="space-y-6">
                   <h1 className="font-display text-2xl font-bold">My Payment Card</h1>
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -745,7 +765,7 @@ export function CustomerDashboard() {
                               <div>
                                 <div className="opacity-70">CARDHOLDER</div>
                                 <div className="font-semibold uppercase">
-                                  {customerUser?.firstName} {customerUser?.lastName}
+                                  {account.firstName} {account.lastName}
                                 </div>
                               </div>
                               <div>
@@ -759,7 +779,7 @@ export function CustomerDashboard() {
                             <div className="h-9 bg-black/80 -mx-6 mt-2" />
                             <div className="flex items-center justify-between bg-white/90 text-neutral-950 rounded-lg px-4 py-2.5 font-mono text-sm">
                               <span>Security CVV</span>
-                              <span className="font-bold">{account.cardCvvDemo}</span>
+                              <span className="font-bold">{account.cardCvv}</span>
                             </div>
                             <div className="text-[11px] opacity-75">
                               Click card to view front · Keep your CVV confidential
@@ -864,13 +884,13 @@ export function CustomerDashboard() {
               )}
 
               {/* ACCOUNT PROFILE & RIB */}
-              {activeTab === 'profile' && account && (
+              {activeTab === 'profile' && (
                 <div className="space-y-6 max-w-2xl">
                   <h1 className="font-display text-2xl font-bold">Account Profile &amp; French RIB</h1>
                   <div className="rounded-2xl bg-white dark:bg-neutral-900 border border-stone-200 dark:border-neutral-800 p-6 space-y-3">
                     <div className="flex justify-between text-sm">
                       <span className="text-neutral-500">Account ID</span>
-                      <span className="font-mono font-semibold">{account.demoAccountId}</span>
+                      <span className="font-mono font-semibold">{account.accountNumber}</span>
                     </div>
                     <div className="flex justify-between text-sm">
                       <span className="text-neutral-500">French IBAN</span>
@@ -990,54 +1010,15 @@ export function CustomerDashboard() {
                     </div>
                   </div>
 
-                  <form
-                    onSubmit={handleChangePassword}
-                    className="rounded-2xl bg-white dark:bg-neutral-900 border border-stone-200 dark:border-neutral-800 p-6 space-y-4"
-                  >
+                  <div className="rounded-2xl bg-white dark:bg-neutral-900 border border-stone-200 dark:border-neutral-800 p-6 space-y-3">
                     <div className="flex items-center gap-2">
-                      <Lock className="h-4 w-4 text-neutral-500" />
-                      <h2 className="font-display font-bold text-base">Change Account Password</h2>
+                      <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                      <h2 className="font-display font-bold text-base">Google Account Security</h2>
                     </div>
-                    <div>
-                      <label className="block text-xs font-medium mb-1">Current Password</label>
-                      <input
-                        type="password"
-                        required
-                        value={currentPassword}
-                        onChange={(e) => setCurrentPassword(e.target.value)}
-                        className="w-full rounded-lg border border-stone-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 px-3 py-2 text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium mb-1">New Password (min 8 chars)</label>
-                      <input
-                        type="password"
-                        required
-                        minLength={8}
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        className="w-full rounded-lg border border-stone-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 px-3 py-2 text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium mb-1">Confirm New Password</label>
-                      <input
-                        type="password"
-                        required
-                        minLength={8}
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
-                        className="w-full rounded-lg border border-stone-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 px-3 py-2 text-sm"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      disabled={savingPass}
-                      className="px-5 py-2.5 rounded-xl bg-[#FFE000] text-neutral-950 font-semibold text-sm"
-                    >
-                      {savingPass ? 'Updating...' : 'Update Password'}
-                    </button>
-                  </form>
+                    <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
+                      Signed in with verified Google Account <span className="font-mono font-semibold">{account.email}</span>. Account changes and balance updates sync automatically in real time.
+                    </p>
+                  </div>
                 </div>
               )}
 
@@ -1058,18 +1039,16 @@ export function CustomerDashboard() {
                     />
                     <button
                       type="button"
-                      disabled={sendingHelp || helpMessage.trim().length < 10}
+                      disabled={sendingHelp || helpMessage.trim().length < 10 || !firebaseUser}
                       onClick={async () => {
+                        if (!firebaseUser) return;
                         setSendingHelp(true);
                         try {
-                          await apiFetch('/api/contact', {
-                            method: 'POST',
-                            body: JSON.stringify({
-                              name: `${customerUser?.firstName} ${customerUser?.lastName}`,
-                              email: customerUser?.email,
-                              topic: 'Customer Dashboard Support',
-                              message: helpMessage,
-                            }),
+                          await submitSupportInquiry(firebaseUser.uid, {
+                            name: `${account.firstName} ${account.lastName}`,
+                            email: account.email,
+                            topic: 'Customer Dashboard Support',
+                            message: helpMessage,
                           });
                           setHelpMessage('');
                           pushToast('success', 'Support request recorded.');
@@ -1147,7 +1126,7 @@ export function CustomerDashboard() {
               {simType === 'SEPA_TRANSFER' && (
                 <div>
                   <label className="block text-xs font-medium mb-1">
-                    Recipient IBAN (optional — credits matching Nickel IBAN directly)
+                    Recipient IBAN (optional)
                   </label>
                   <input
                     type="text"

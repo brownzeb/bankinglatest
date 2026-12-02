@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
-import { auth, syncFirebasePreferences } from '../lib/firebase';
-import { AuthUser } from '../types/banking';
+import { auth, signOutFirebase, syncFirebasePreferences } from '../lib/firebase';
+import { AdminRecord, AuthUser, CustomerAccount } from '../types/banking';
 
 export type AppRoute =
   | '/'
@@ -29,13 +29,14 @@ interface AppContextValue {
   navigate: (to: AppRoute) => void;
   theme: 'light' | 'dark';
   toggleTheme: () => void;
-  customerToken: string | null;
-  customerUser: AuthUser | null;
-  setCustomerSession: (token: string | null, user: AuthUser | null) => void;
-  adminToken: string | null;
-  adminUser: AuthUser | null;
-  setAdminSession: (token: string | null, user: AuthUser | null) => void;
+  authReady: boolean;
   firebaseUser: FirebaseUser | null;
+  customerAccount: CustomerAccount | null;
+  setCustomerAccount: (acc: CustomerAccount | null) => void;
+  customerUser: AuthUser | null;
+  adminRecord: AdminRecord | null;
+  setAdminRecord: (adm: AdminRecord | null) => void;
+  signOutAll: () => Promise<void>;
   toasts: ToastMessage[];
   pushToast: (type: ToastMessage['type'], text: string) => void;
   dismissToast: (id: number) => void;
@@ -74,12 +75,10 @@ const AppContext = createContext<AppContextValue | null>(null);
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [route, setRoute] = useState<AppRoute>(() => parseRoute(window.location.pathname));
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
-  // Tokens strictly held in React memory — never in localStorage or sessionStorage
-  const [customerToken, setCustomerToken] = useState<string | null>(null);
-  const [customerUser, setCustomerUser] = useState<AuthUser | null>(null);
-  const [adminToken, setAdminToken] = useState<string | null>(null);
-  const [adminUser, setAdminUser] = useState<AuthUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [customerAccount, setCustomerAccount] = useState<CustomerAccount | null>(null);
+  const [adminRecord, setAdminRecord] = useState<AdminRecord | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   useEffect(() => {
@@ -100,6 +99,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
+      if (!user) {
+        setCustomerAccount(null);
+        setAdminRecord(null);
+      }
+      setAuthReady(true);
     });
     return () => unsub();
   }, []);
@@ -116,14 +120,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   }, []);
 
-  const setCustomerSession = useCallback((token: string | null, user: AuthUser | null) => {
-    setCustomerToken(token);
-    setCustomerUser(user);
-  }, []);
-
-  const setAdminSession = useCallback((token: string | null, user: AuthUser | null) => {
-    setAdminToken(token);
-    setAdminUser(user);
+  const signOutAll = useCallback(async () => {
+    await signOutFirebase().catch(() => {});
+    setCustomerAccount(null);
+    setAdminRecord(null);
   }, []);
 
   const dismissToast = useCallback((id: number) => {
@@ -171,6 +171,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     []
   );
 
+  const customerUser: AuthUser | null = customerAccount
+    ? {
+        id: customerAccount.id,
+        email: customerAccount.email,
+        firstName: customerAccount.firstName,
+        lastName: customerAccount.lastName,
+        phone: customerAccount.phone,
+        role: 'CUSTOMER',
+        isActive: customerAccount.isActive,
+        createdAt: customerAccount.createdAt,
+      }
+    : firebaseUser
+    ? {
+        id: firebaseUser.uid,
+        email: firebaseUser.email || '',
+        firstName: (firebaseUser.displayName || 'Nickel').split(' ')[0],
+        lastName: (firebaseUser.displayName || '').split(' ').slice(1).join(' '),
+        phone: '',
+        role: 'CUSTOMER',
+        isActive: true,
+        createdAt: new Date().toISOString(),
+      }
+    : null;
+
   return (
     <AppContext.Provider
       value={{
@@ -178,13 +202,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         navigate,
         theme,
         toggleTheme,
-        customerToken,
-        customerUser,
-        setCustomerSession,
-        adminToken,
-        adminUser,
-        setAdminSession,
+        authReady,
         firebaseUser,
+        customerAccount,
+        setCustomerAccount,
+        customerUser,
+        adminRecord,
+        setAdminRecord,
+        signOutAll,
         toasts,
         pushToast,
         dismissToast,

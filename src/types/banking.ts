@@ -13,6 +13,7 @@ export type TransactionType =
   | 'WITHDRAWAL'
   | 'CARD_PAYMENT'
   | 'SEPA_TRANSFER'
+  | 'BALANCE_ADJUSTMENT'
   | 'DEMO_ADJUSTMENT';
 
 export type TransactionStatus =
@@ -22,7 +23,7 @@ export type TransactionStatus =
   | 'CANCELLED';
 
 export interface AuthUser {
-  id: number;
+  id: string;
   email: string;
   firstName: string;
   lastName: string;
@@ -33,10 +34,14 @@ export interface AuthUser {
   createdAt: string;
 }
 
-export interface DemoAccount {
-  id: number;
-  demoAccountId: string;
-  userId: number;
+export interface CustomerAccount {
+  id: string;
+  ownerUid: string;
+  accountNumber: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string;
   iban: string;
   bic: string;
   balanceCents: number;
@@ -45,7 +50,7 @@ export interface DemoAccount {
   cardTier: CardTier;
   cardLast4: string;
   cardExpiry: string;
-  cardCvvDemo: string;
+  cardCvv: string;
   cardFrozen: boolean;
   contactlessEnabled: boolean;
   onlinePaymentsEnabled: boolean;
@@ -53,17 +58,20 @@ export interface DemoAccount {
   addressLine: string;
   city: string;
   postalCode: string;
+  isActive: boolean;
+  lastTxId: string;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface DemoTransaction {
-  id: number;
+export interface BankTransaction {
+  id: string;
   txCode: string;
-  accountId: number;
-  demoAccountId: string;
+  customerId: string;
+  ownerUid: string;
+  customerEmail: string;
+  accountNumber: string;
   customerName: string;
-  customerEmail?: string;
   type: TransactionType;
   category: string;
   amountCents: number;
@@ -71,17 +79,19 @@ export interface DemoTransaction {
   description: string;
   merchantOrCounterparty: string;
   status: TransactionStatus;
-  reviewedByAdminId: number | null;
-  reviewedByName: string | null;
-  reviewNote: string | null;
-  recipientAccountId?: number | null;
+  reviewedByUid: string;
+  reviewedByName: string;
+  reviewNote: string;
+  recipientCustomerId: string;
   createdAt: string;
   updatedAt: string;
 }
 
-export interface DemoNotification {
-  id: number;
-  userId: number;
+export interface CustomerNotification {
+  id: string;
+  customerId: string;
+  ownerUid: string;
+  customerEmail: string;
   title: string;
   message: string;
   category: 'TRANSACTION' | 'SECURITY' | 'ACCOUNT';
@@ -90,40 +100,38 @@ export interface DemoNotification {
 }
 
 export interface AuditLogEntry {
-  id: number;
-  adminId: number | null;
+  id: string;
+  adminUid: string;
   adminEmail: string;
   adminName: string;
   adminRole: string;
   action: string;
   targetType: string;
   targetId: string;
-  previousValue: string | null;
-  newValue: string | null;
+  previousValue: string;
+  newValue: string;
   result: 'SUCCESS' | 'FAILURE';
   createdAt: string;
 }
 
-export interface CustomerOverviewRow {
-  userId: number;
+export interface AdminRecord {
+  uid: string;
+  email: string;
   firstName: string;
   lastName: string;
-  email: string;
-  phone: string;
+  role: 'SUPER_ADMIN' | 'TRANSACTION_ADMIN' | 'SUPPORT_ADMIN';
   isActive: boolean;
-  userCreatedAt: string;
-  accountId: number;
-  demoAccountId: string;
-  iban: string;
-  balanceCents: number;
-  status: AccountStatus;
-  cardTier: CardTier;
-  cardLast4: string;
-  cardFrozen: boolean;
-  addressLine: string;
-  city: string;
-  postalCode: string;
-  txCount: number;
+  grantedAt: string;
+}
+
+export interface ContactMessageRecord {
+  id: string;
+  ownerUid: string;
+  name: string;
+  email: string;
+  topic: string;
+  message: string;
+  createdAt: string;
 }
 
 export interface AdminStats {
@@ -131,8 +139,8 @@ export interface AdminStats {
   activeAccounts: number;
   suspendedAccounts: number;
   closedAccounts: number;
-  totalSimulatedDepositsCents: number;
-  totalSimulatedWithdrawalsCents: number;
+  totalDepositsCents: number;
+  totalWithdrawalsCents: number;
   pendingTransactions: number;
   approvedTransactions: number;
   rejectedTransactions: number;
