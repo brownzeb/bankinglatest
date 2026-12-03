@@ -33,8 +33,18 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isBootstrappedAdmin() ||
-        (isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+      return isBootstrappedAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.isActive == true
+      );
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedAdmin() || (
+        isAdmin() &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'SUPER_ADMIN'
+      );
     }
 
     function isValidUserSyncCreate(data, userId) {
@@ -298,9 +308,18 @@ service cloud.firestore {
         && data.seededAt == request.time;
     }
 
+    function isValidPrimaryAdminClaimCreate(data) {
+      return data.keys().hasAll(['claimed', 'claimedByUid', 'claimedAt'])
+        && data.keys().hasOnly(['claimed', 'claimedByUid', 'claimedAt'])
+        && data.claimed == true
+        && data.claimedByUid is string && data.claimedByUid == request.auth.uid
+        && data.claimedByUid.size() >= 1 && data.claimedByUid.size() <= 128
+        && data.claimedAt == request.time;
+    }
+
     match /users/{userId} {
       allow get: if isVerified() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
-      allow list: if isVerified() && (resource.data.uid == request.auth.uid || isBootstrappedAdmin());
+      allow list: if isVerified() && (resource.data.uid == request.auth.uid || isSuperAdmin());
       allow create: if isVerified() && isValidId(userId) && isValidUserSyncCreate(incoming(), userId);
       allow update: if isVerified() && isValidId(userId)
         && isValidUserSyncUpdate(incoming())
@@ -311,7 +330,7 @@ service cloud.firestore {
 
     match /demoProfiles/{profileId} {
       allow get: if isVerified() && isValidId(profileId) && (existing().ownerUid == request.auth.uid || isAdmin());
-      allow list: if isVerified() && (resource.data.ownerUid == request.auth.uid || isBootstrappedAdmin());
+      allow list: if isVerified() && (resource.data.ownerUid == request.auth.uid || isSuperAdmin());
       allow create: if isVerified() && isValidId(profileId) && isValidDemoProfileCreate(incoming());
       allow update: if isVerified() && isValidId(profileId)
         && isValidDemoProfileUpdate(incoming())
@@ -321,10 +340,21 @@ service cloud.firestore {
     }
 
     match /admins/{adminId} {
-      allow get: if isVerified() && isValidId(adminId) && (request.auth.uid == adminId || isBootstrappedAdmin());
-      allow list: if isBootstrappedAdmin();
-      allow create: if isBootstrappedAdmin() && isValidId(adminId) && isValidAdminCreate(incoming(), adminId);
-      allow update: if isBootstrappedAdmin() && isValidId(adminId) && isValidAdminUpdate(incoming());
+      allow get: if isVerified() && isValidId(adminId) && (request.auth.uid == adminId || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(adminId) && isValidAdminCreate(incoming(), adminId) && (
+        isSuperAdmin() ||
+        (
+          isVerified() &&
+          adminId == request.auth.uid &&
+          incoming().role == 'SUPER_ADMIN' &&
+          incoming().isActive == true &&
+          !exists(/databases/$(database)/documents/system/primaryAdmin) &&
+          existsAfter(/databases/$(database)/documents/system/primaryAdmin) &&
+          getAfter(/databases/$(database)/documents/system/primaryAdmin).data.claimedByUid == request.auth.uid
+        )
+      );
+      allow update: if isSuperAdmin() && isValidId(adminId) && isValidAdminUpdate(incoming());
       allow delete: if false;
     }
 
@@ -335,9 +365,9 @@ service cloud.firestore {
         existing().email == request.auth.token.email
       );
       allow list: if isVerified() && (
-        isBootstrappedAdmin() ||
         resource.data.ownerUid == request.auth.uid ||
-        resource.data.email == request.auth.token.email
+        resource.data.email == request.auth.token.email ||
+        isAdmin()
       );
       allow create: if isVerified() && isValidId(customerId) && isValidCustomerCreate(incoming()) && (
         isAdmin() ||
@@ -366,9 +396,9 @@ service cloud.firestore {
         existing().customerEmail == request.auth.token.email
       );
       allow list: if isVerified() && (
-        isBootstrappedAdmin() ||
         resource.data.ownerUid == request.auth.uid ||
-        resource.data.customerEmail == request.auth.token.email
+        resource.data.customerEmail == request.auth.token.email ||
+        isAdmin()
       );
       allow create: if isVerified() && isValidId(txId) && isValidTransactionCreate(incoming()) &&
         existsAfter(/databases/$(database)/documents/customers/$(incoming().customerId)) && (
@@ -402,9 +432,9 @@ service cloud.firestore {
         existing().customerEmail == request.auth.token.email
       );
       allow list: if isVerified() && (
-        isBootstrappedAdmin() ||
         resource.data.ownerUid == request.auth.uid ||
-        resource.data.customerEmail == request.auth.token.email
+        resource.data.customerEmail == request.auth.token.email ||
+        isAdmin()
       );
       allow create: if isVerified() && isValidId(notifId) && isValidNotificationCreate(incoming()) &&
         existsAfter(/databases/$(database)/documents/customers/$(incoming().customerId)) && (
@@ -423,22 +453,41 @@ service cloud.firestore {
 
     match /auditLogs/{logId} {
       allow get: if isAdmin() && isValidId(logId);
-      allow list: if isBootstrappedAdmin();
-      allow create: if isAdmin() && isValidId(logId) && isValidAuditLogCreate(incoming());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(logId) && isValidAuditLogCreate(incoming()) && (
+        isAdmin() ||
+        (
+          isVerified() &&
+          incoming().adminUid == request.auth.uid &&
+          existsAfter(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          getAfter(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'SUPER_ADMIN' &&
+          getAfter(/databases/$(database)/documents/admins/$(request.auth.uid)).data.isActive == true
+        )
+      );
       allow update, delete: if false;
     }
 
     match /contactMessages/{msgId} {
       allow get: if isVerified() && isValidId(msgId) && (isAdmin() || existing().ownerUid == request.auth.uid);
-      allow list: if isBootstrappedAdmin();
+      allow list: if isSuperAdmin();
       allow create: if isVerified() && isValidId(msgId) && isValidContactMessageCreate(incoming());
       allow update, delete: if false;
     }
 
     match /system/{docId} {
-      allow get: if isAdmin() && isValidId(docId);
+      allow get: if isVerified() && isValidId(docId) && (docId == 'primaryAdmin' || isAdmin());
       allow list: if false;
-      allow create: if isAdmin() && isValidId(docId) && isValidSystemStateCreate(incoming());
+      allow create: if isVerified() && isValidId(docId) && (
+        (docId == 'seedState' && isAdmin() && isValidSystemStateCreate(incoming())) ||
+        (
+          docId == 'primaryAdmin' &&
+          isValidPrimaryAdminClaimCreate(incoming()) &&
+          !exists(/databases/$(database)/documents/system/primaryAdmin) &&
+          existsAfter(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+          getAfter(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'SUPER_ADMIN' &&
+          getAfter(/databases/$(database)/documents/admins/$(request.auth.uid)).data.isActive == true
+        )
+      );
       allow update, delete: if false;
     }
 

@@ -5,6 +5,8 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  Eye,
+  EyeOff,
   FileText,
   LayoutDashboard,
   LogOut,
@@ -22,6 +24,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { createSecondaryAdminAuthAccount } from '../../lib/firebase';
 import {
   LEGACY_STARTER_CUSTOMER_IDS,
   LEGACY_STARTER_TX_IDS,
@@ -188,12 +191,18 @@ export function AdminDashboard() {
 
   // Admin creation/edit modals
   const [newAdminModal, setNewAdminModal] = useState(false);
+  const [newAdminMode, setNewAdminMode] = useState<'email_password' | 'uid'>('email_password');
+  const [creatingAdmin, setCreatingAdmin] = useState(false);
+  const [newAdminError, setNewAdminError] = useState('');
+  const [showNewAdminPassword, setShowNewAdminPassword] = useState(false);
   const [newAdminForm, setNewAdminForm] = useState({
     uid: '',
     firstName: '',
     lastName: '',
     email: '',
-    role: 'TRANSACTION_ADMIN' as AdminRecord['role'],
+    password: '',
+    confirmPassword: '',
+    role: 'SUPER_ADMIN' as AdminRecord['role'],
   });
   const [editAdminTarget, setEditAdminTarget] = useState<AdminRecord | null>(null);
   const [editAdminForm, setEditAdminForm] = useState({
@@ -219,7 +228,7 @@ export function AdminDashboard() {
   // Resolve Firebase Admin access & guard route
   useEffect(() => {
     if (!authReady) return;
-    if (!firebaseUser) {
+    if (!firebaseUser || !firebaseUser.emailVerified) {
       navigate('/admin/login');
       return;
     }
@@ -230,7 +239,7 @@ export function AdminDashboard() {
       .then((rec) => {
         if (cancelled) return;
         if (!rec) {
-          pushToast('error', 'Your Google account does not have active Nickel admin privileges.');
+          pushToast('error', 'Your account does not have active Nickel admin privileges.');
           navigate('/admin/login');
         } else {
           setAdminRecord(rec);
@@ -1465,12 +1474,16 @@ export function AdminDashboard() {
                     <div>
                       <h2 className="font-display text-xl font-bold">Administrator Accounts</h2>
                       <p className="text-xs text-neutral-500">
-                        Manage role-based Firebase admin access for operators who sign in via Google.
+                        Create Primary Admins (SUPER_ADMIN) or staff administrators with Email &amp; Password or Google sign-in.
                       </p>
                     </div>
                     <button
                       type="button"
-                      onClick={() => setNewAdminModal(true)}
+                      onClick={() => {
+                        setNewAdminError('');
+                        setNewAdminMode('email_password');
+                        setNewAdminModal(true);
+                      }}
                       className="px-4 py-2.5 rounded-xl bg-[#FFE000] text-neutral-950 text-xs font-semibold"
                     >
                       Add Admin User
@@ -2847,92 +2860,273 @@ export function AdminDashboard() {
       {/* Add Admin Modal */}
       {newAdminModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white border border-stone-200 p-6 space-y-4">
-            <h3 className="font-display text-lg font-bold">Add Administrator Access</h3>
-            <input
-              type="text"
-              placeholder="Firebase User UID"
-              value={newAdminForm.uid}
-              onChange={(e) => setNewAdminForm((f) => ({ ...f, uid: e.target.value }))}
-              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-mono"
-            />
-            <div className="grid grid-cols-2 gap-3">
-              <input
-                type="text"
-                placeholder="First Name"
-                value={newAdminForm.firstName}
-                onChange={(e) => setNewAdminForm((f) => ({ ...f, firstName: e.target.value }))}
-                className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-              />
-              <input
-                type="text"
-                placeholder="Last Name"
-                value={newAdminForm.lastName}
-                onChange={(e) => setNewAdminForm((f) => ({ ...f, lastName: e.target.value }))}
-                className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-              />
-            </div>
-            <input
-              type="email"
-              placeholder="Google Email"
-              value={newAdminForm.email}
-              onChange={(e) => setNewAdminForm((f) => ({ ...f, email: e.target.value }))}
-              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-            />
-            <select
-              value={newAdminForm.role}
-              onChange={(e) =>
-                setNewAdminForm((f) => ({
-                  ...f,
-                  role: e.target.value as AdminRecord['role'],
-                }))
-              }
-              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-            >
-              <option value="TRANSACTION_ADMIN">TRANSACTION_ADMIN</option>
-              <option value="SUPPORT_ADMIN">SUPPORT_ADMIN</option>
-              <option value="SUPER_ADMIN">SUPER_ADMIN</option>
-            </select>
-            <div className="flex justify-end gap-2">
+          <div className="w-full max-w-md rounded-2xl bg-white border border-stone-200 p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between border-b border-stone-200 pb-3">
+              <div>
+                <h3 className="font-display text-lg font-bold">Create Administrator</h3>
+                <p className="text-xs text-neutral-500 mt-0.5">
+                  Create a Primary Admin (SUPER_ADMIN) or staff role without signing out.
+                </p>
+              </div>
               <button
                 type="button"
+                disabled={creatingAdmin}
                 onClick={() => setNewAdminModal(false)}
-                className="px-4 py-2 rounded-lg border border-stone-300 text-xs font-medium"
+                className="p-1 rounded-lg hover:bg-stone-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 rounded-xl bg-stone-100 p-1">
+              <button
+                type="button"
+                disabled={creatingAdmin}
+                onClick={() => {
+                  setNewAdminMode('email_password');
+                  setNewAdminError('');
+                }}
+                className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  newAdminMode === 'email_password'
+                    ? 'bg-white text-neutral-950 shadow-sm'
+                    : 'text-neutral-600 hover:text-neutral-950'
+                }`}
+              >
+                Email &amp; Password
+              </button>
+              <button
+                type="button"
+                disabled={creatingAdmin}
+                onClick={() => {
+                  setNewAdminMode('uid');
+                  setNewAdminError('');
+                }}
+                className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  newAdminMode === 'uid'
+                    ? 'bg-white text-neutral-950 shadow-sm'
+                    : 'text-neutral-600 hover:text-neutral-950'
+                }`}
+              >
+                Existing Firebase UID
+              </button>
+            </div>
+
+            {newAdminError && (
+              <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700 leading-relaxed">
+                {newAdminError}
+              </div>
+            )}
+
+            {newAdminMode === 'uid' && (
+              <div>
+                <label className="block text-xs font-medium mb-1">Firebase User UID</label>
+                <input
+                  type="text"
+                  placeholder="e.g. a1b2c3d4..."
+                  value={newAdminForm.uid}
+                  onChange={(e) => setNewAdminForm((f) => ({ ...f, uid: e.target.value }))}
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">First Name</label>
+                <input
+                  type="text"
+                  placeholder="First Name"
+                  maxLength={60}
+                  value={newAdminForm.firstName}
+                  onChange={(e) => setNewAdminForm((f) => ({ ...f, firstName: e.target.value }))}
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Last Name</label>
+                <input
+                  type="text"
+                  placeholder="Last Name"
+                  maxLength={60}
+                  value={newAdminForm.lastName}
+                  onChange={(e) => setNewAdminForm((f) => ({ ...f, lastName: e.target.value }))}
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium mb-1">Admin Email</label>
+              <input
+                type="email"
+                placeholder="admin@company.com"
+                maxLength={200}
+                value={newAdminForm.email}
+                onChange={(e) => setNewAdminForm((f) => ({ ...f, email: e.target.value }))}
+                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+              />
+            </div>
+
+            {newAdminMode === 'email_password' && (
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">
+                    Password (min. 8 characters)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showNewAdminPassword ? 'text' : 'password'}
+                      placeholder="Set initial password"
+                      minLength={8}
+                      value={newAdminForm.password}
+                      onChange={(e) => setNewAdminForm((f) => ({ ...f, password: e.target.value }))}
+                      className="w-full rounded-lg border border-stone-300 pl-3 pr-9 py-2 text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewAdminPassword((s) => !s)}
+                      aria-label={showNewAdminPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-neutral-500 hover:text-neutral-900"
+                    >
+                      {showNewAdminPassword ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Confirm Password</label>
+                  <input
+                    type={showNewAdminPassword ? 'text' : 'password'}
+                    placeholder="Re-enter password"
+                    minLength={8}
+                    value={newAdminForm.confirmPassword}
+                    onChange={(e) =>
+                      setNewAdminForm((f) => ({ ...f, confirmPassword: e.target.value }))
+                    }
+                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-medium mb-1">Admin Role</label>
+              <select
+                value={newAdminForm.role}
+                onChange={(e) =>
+                  setNewAdminForm((f) => ({
+                    ...f,
+                    role: e.target.value as AdminRecord['role'],
+                  }))
+                }
+                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+              >
+                <option value="SUPER_ADMIN">SUPER_ADMIN (Primary Admin)</option>
+                <option value="TRANSACTION_ADMIN">TRANSACTION_ADMIN</option>
+                <option value="SUPPORT_ADMIN">SUPPORT_ADMIN</option>
+              </select>
+            </div>
+
+            {newAdminMode === 'email_password' && (
+              <div className="rounded-lg bg-stone-50 border border-stone-200 p-3 text-xs text-neutral-600 leading-relaxed">
+                A verification email will be sent to the new administrator. They must click the link in that email once before signing in.
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={creatingAdmin}
+                onClick={() => setNewAdminModal(false)}
+                className="px-4 py-2 rounded-lg border border-stone-300 text-xs font-medium disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="button"
+                disabled={creatingAdmin}
                 onClick={async () => {
+                  setNewAdminError('');
+                  const fn = newAdminForm.firstName.trim();
+                  const ln = newAdminForm.lastName.trim();
+                  const em = newAdminForm.email.trim().toLowerCase();
+                  if (!fn || !ln || !em.includes('@')) {
+                    setNewAdminError('First name, last name, and a valid email address are required.');
+                    return;
+                  }
+
+                  if (newAdminMode === 'email_password') {
+                    if (newAdminForm.password.length < 8) {
+                      setNewAdminError('Password must be at least 8 characters long.');
+                      return;
+                    }
+                    if (newAdminForm.password !== newAdminForm.confirmPassword) {
+                      setNewAdminError('Passwords do not match.');
+                      return;
+                    }
+                  } else if (!newAdminForm.uid.trim()) {
+                    setNewAdminError('Please enter a valid Firebase User UID.');
+                    return;
+                  }
+
+                  setCreatingAdmin(true);
                   try {
+                    let targetUid = newAdminForm.uid.trim();
+                    let verificationSent = false;
+                    if (newAdminMode === 'email_password') {
+                      const created = await createSecondaryAdminAuthAccount({
+                        email: em,
+                        password: newAdminForm.password,
+                        firstName: fn,
+                        lastName: ln,
+                      });
+                      targetUid = created.uid;
+                      verificationSent = created.verificationSent;
+                    }
+
                     await adminUpsertAdminRecord(
                       adminRecord,
                       {
-                        uid: newAdminForm.uid,
-                        email: newAdminForm.email,
-                        firstName: newAdminForm.firstName,
-                        lastName: newAdminForm.lastName,
+                        uid: targetUid,
+                        email: em,
+                        firstName: fn,
+                        lastName: ln,
                         role: newAdminForm.role,
                         isActive: true,
                       },
                       true
                     );
+
                     setNewAdminModal(false);
                     setNewAdminForm({
                       uid: '',
                       firstName: '',
                       lastName: '',
                       email: '',
-                      role: 'TRANSACTION_ADMIN',
+                      password: '',
+                      confirmPassword: '',
+                      role: 'SUPER_ADMIN',
                     });
-                    pushToast('success', 'Administrator record created.');
+                    pushToast(
+                      'success',
+                      newAdminMode === 'email_password'
+                        ? `Administrator (${em}) created.${verificationSent ? ' Verification email sent.' : ''}`
+                        : 'Administrator record created.'
+                    );
                   } catch (err: any) {
-                    pushToast('error', err.message || 'Could not add admin.');
+                    const msg = err.message || 'Could not add admin.';
+                    setNewAdminError(msg);
+                    pushToast('error', msg);
+                  } finally {
+                    setCreatingAdmin(false);
                   }
                 }}
-                className="px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold"
+                className="px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold disabled:opacity-50"
               >
-                Add Admin
+                {creatingAdmin ? 'Creating...' : 'Create Admin'}
               </button>
             </div>
           </div>

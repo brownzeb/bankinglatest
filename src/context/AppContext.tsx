@@ -111,14 +111,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setAuthReady(true);
         return;
       }
-      try {
-        const prefs = await loadFirebasePreferences(user.uid);
-        if (prefs) {
-          setTheme(prefs.theme);
-          setBalanceHidden(prefs.balanceHidden);
+      if (user.emailVerified) {
+        try {
+          const prefs = await loadFirebasePreferences(user.uid);
+          if (prefs) {
+            setTheme(prefs.theme);
+            setBalanceHidden(prefs.balanceHidden);
+          }
+        } catch {
+          // Non-fatal if preference doc doesn't exist yet
         }
-      } catch {
-        // Non-fatal if preference doc doesn't exist yet
       }
       setAuthReady(true);
     });

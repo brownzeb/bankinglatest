@@ -658,6 +658,9 @@ export async function submitSupportInquiry(
 // ---------------- ADMIN ACCESS & ONE-TIME SEEDING ----------------
 
 export async function resolveAdminRecord(user: FirebaseUser): Promise<AdminRecord | null> {
+  if (!user.emailVerified) {
+    return null;
+  }
   const emailLower = (user.email || '').trim().toLowerCase();
   const adminRef = doc(db, 'admins', user.uid);
   const path = `admins/${user.uid}`;
@@ -696,6 +699,102 @@ export async function resolveAdminRecord(user: FirebaseUser): Promise<AdminRecor
     return null;
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function isPrimaryAdminClaimed(): Promise<boolean> {
+  try {
+    const snap = await getDoc(doc(db, 'system', 'primaryAdmin'));
+    return snap.exists();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, 'system/primaryAdmin');
+  }
+}
+
+export async function claimPrimaryAdminAccount(
+  user: FirebaseUser,
+  names?: { firstName?: string; lastName?: string }
+): Promise<AdminRecord> {
+  if (!user.emailVerified) {
+    throw new Error('Please verify your email address before activating the Primary Admin account.');
+  }
+
+  const emailLower = (user.email || '').trim().toLowerCase().slice(0, 200);
+  if (emailLower.length < 3 || !emailLower.includes('@')) {
+    throw new Error('A valid verified email address is required.');
+  }
+
+  const displayParts = (user.displayName || 'Primary Admin').trim().split(/\s+/);
+  const firstName = (names?.firstName?.trim() || displayParts[0] || 'Primary').slice(0, 60);
+  const lastName = (names?.lastName?.trim() || displayParts.slice(1).join(' ') || 'Admin').slice(0, 60);
+
+  try {
+    const existingAdminSnap = await getDoc(doc(db, 'admins', user.uid));
+    if (existingAdminSnap.exists()) {
+      const existingRec = mapAdminDoc(existingAdminSnap.id, existingAdminSnap.data());
+      if (!existingRec.isActive) {
+        throw new Error('This administrator account is currently deactivated.');
+      }
+      return existingRec;
+    }
+
+    const claimSnap = await getDoc(doc(db, 'system', 'primaryAdmin'));
+    if (claimSnap.exists()) {
+      throw new Error(
+        'A Primary Admin has already been initialized. Please ask an existing Super Admin to grant your account admin access under Admin Users.'
+      );
+    }
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'system', 'primaryAdmin'), {
+      claimed: true,
+      claimedByUid: user.uid,
+      claimedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'admins', user.uid), {
+      uid: user.uid,
+      email: emailLower,
+      firstName,
+      lastName,
+      role: 'SUPER_ADMIN',
+      isActive: true,
+      grantedAt: serverTimestamp(),
+    });
+
+    const logId = generateSafeId('audit');
+    batch.set(doc(db, 'auditLogs', logId), {
+      adminUid: user.uid,
+      adminEmail: emailLower,
+      adminName: `${firstName} ${lastName}`.slice(0, 120),
+      adminRole: 'SUPER_ADMIN',
+      action: 'PRIMARY_ADMIN_CREATED',
+      targetType: 'ADMIN_USER',
+      targetId: user.uid,
+      previousValue: 'Unclaimed',
+      newValue: `${emailLower} (SUPER_ADMIN)`.slice(0, 300),
+      result: 'SUCCESS',
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+    return {
+      uid: user.uid,
+      email: emailLower,
+      firstName,
+      lastName,
+      role: 'SUPER_ADMIN',
+      isActive: true,
+      grantedAt: new Date().toISOString(),
+    };
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('Primary Admin has already been initialized') ||
+        err.message.includes('currently deactivated'))
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `admins/${user.uid}`);
   }
 }
 
@@ -1621,6 +1720,13 @@ export async function adminUpsertAdminRecord(
   }
 
   try {
+    if (isNew) {
+      const existingSnap = await getDoc(doc(db, 'admins', uid));
+      if (existingSnap.exists()) {
+        throw new Error('An administrator record already exists for this Firebase UID.');
+      }
+    }
+
     const batch = writeBatch(db);
     if (isNew) {
       batch.set(doc(db, 'admins', uid), {
@@ -1659,6 +1765,9 @@ export async function adminUpsertAdminRecord(
 
     await batch.commit();
   } catch (err) {
+    if (err instanceof Error && err.message.includes('already exists')) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.WRITE, `admins/${uid}`);
   }
 }
