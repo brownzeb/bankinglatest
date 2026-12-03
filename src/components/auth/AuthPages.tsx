@@ -5,7 +5,6 @@ import { signInWithGoogleAndSync } from '../../lib/firebase';
 import {
   findOrCreateCustomerForUser,
   resolveAdminRecord,
-  seedInitialDatabaseOnce,
 } from '../../lib/firestoreService';
 
 export function CustomerLoginPage() {
@@ -364,9 +363,8 @@ export function AdminLoginPage() {
     if (!authReady || !firebaseUser) return;
     let active = true;
     resolveAdminRecord(firebaseUser)
-      .then(async (adm) => {
+      .then((adm) => {
         if (!active || !adm) return;
-        await seedInitialDatabaseOnce(adm).catch(() => {});
         setAdminRecord(adm);
       })
       .catch(() => {});
@@ -385,7 +383,6 @@ export function AdminLoginPage() {
         setError(`Account ${user.email} does not have administrator privileges.`);
         return;
       }
-      await seedInitialDatabaseOnce(adm);
       setAdminRecord(adm);
       pushToast('success', `Admin session active (${adm.role}).`);
       navigate('/admin');
@@ -445,7 +442,6 @@ export function AdminLoginPage() {
                       setError(`Account ${firebaseUser.email} does not have administrator privileges.`);
                       return;
                     }
-                    await seedInitialDatabaseOnce(adm);
                     setAdminRecord(adm);
                     navigate('/admin');
                   } catch (err: any) {

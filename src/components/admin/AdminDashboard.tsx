@@ -23,15 +23,21 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
+  LEGACY_STARTER_CUSTOMER_IDS,
+  LEGACY_STARTER_TX_IDS,
   adminAdjustCustomerBalance,
+  adminClearStarterDemoData,
   adminCreateCustomer,
+  adminCreateTransaction,
   adminDeleteCustomerRecord,
+  adminDeleteTransaction,
   adminEditCustomerAndBalance,
+  adminEditTransaction,
   adminProcessTransactionAction,
   adminUpdateCustomerStatus,
   adminUpsertAdminRecord,
+  getTransactionSignedImpactCents,
   resolveAdminRecord,
-  seedInitialDatabaseOnce,
   subscribeAllAdmins,
   subscribeAllAuditLogs,
   subscribeAllContactMessages,
@@ -47,6 +53,8 @@ import {
   CardTier,
   ContactMessageRecord,
   CustomerAccount,
+  TransactionStatus,
+  TransactionType,
 } from '../../types/banking';
 import { ConfirmDialog, formatEuros } from '../ui/ConfirmDialog';
 
@@ -103,16 +111,18 @@ export function AdminDashboard() {
 
   // Create customer modal
   const [newCustomerModal, setNewCustomerModal] = useState(false);
+  const [creatingCustomer, setCreatingCustomer] = useState(false);
+  const [newCustomerError, setNewCustomerError] = useState('');
   const [newCustomerForm, setNewCustomerForm] = useState({
     firstName: '',
     lastName: '',
     email: '',
-    phone: '+33 6 ',
+    phone: '',
     balanceEuros: '0.00',
     cardTier: 'CLASSIC' as CardTier,
-    addressLine: '18 Rue de Rivoli',
-    postalCode: '75004',
-    city: 'Paris',
+    addressLine: '',
+    postalCode: '',
+    city: '',
   });
 
   // Edit Customer Profile & Balance modal
@@ -137,6 +147,44 @@ export function AdminDashboard() {
 
   // Selected transaction modal
   const [selectedTx, setSelectedTx] = useState<BankTransaction | null>(null);
+
+  // Edit transaction history modal
+  const [editTxTarget, setEditTxTarget] = useState<BankTransaction | null>(null);
+  const [savingTxEdit, setSavingTxEdit] = useState(false);
+  const [editTxError, setEditTxError] = useState('');
+  const [editTxForm, setEditTxForm] = useState({
+    type: 'CARD_PAYMENT' as TransactionType,
+    category: 'General',
+    amountEuros: '0.00',
+    merchantOrCounterparty: '',
+    description: '',
+    status: 'APPROVED' as TransactionStatus,
+    transactionDate: new Date().toISOString().slice(0, 10),
+    reviewNote: '',
+    syncCustomerBalance: true,
+  });
+
+  // Add transaction history modal
+  const [newTxModalOpen, setNewTxModalOpen] = useState(false);
+  const [creatingTx, setCreatingTx] = useState(false);
+  const [newTxError, setNewTxError] = useState('');
+  const [newTxForm, setNewTxForm] = useState({
+    customerId: '',
+    type: 'DEPOSIT' as 'DEPOSIT' | 'WITHDRAWAL' | 'CARD_PAYMENT' | 'SEPA_TRANSFER',
+    category: 'Cash Point Deposit',
+    amountEuros: '100.00',
+    merchantOrCounterparty: '',
+    description: '',
+    status: 'APPROVED' as TransactionStatus,
+    transactionDate: new Date().toISOString().slice(0, 10),
+    reviewNote: '',
+    syncCustomerBalance: true,
+  });
+
+  // Delete transaction modal
+  const [deleteTxTarget, setDeleteTxTarget] = useState<BankTransaction | null>(null);
+  const [deletingTx, setDeletingTx] = useState(false);
+  const [reverseBalanceOnDelete, setReverseBalanceOnDelete] = useState(true);
 
   // Admin creation/edit modals
   const [newAdminModal, setNewAdminModal] = useState(false);
@@ -205,10 +253,6 @@ export function AdminDashboard() {
     if (!adminRecord) return;
     let active = true;
 
-    seedInitialDatabaseOnce(adminRecord).catch((err) => {
-      if (active) pushToast('error', err.message || 'Initial database sync warning.');
-    });
-
     const unsubCustomers = subscribeAllCustomers((rows) => {
       if (!active) return;
       setCustomers(rows);
@@ -252,6 +296,15 @@ export function AdminDashboard() {
   const canEditCustomer =
     adminRecord?.role === 'SUPER_ADMIN' || adminRecord?.role === 'SUPPORT_ADMIN';
 
+  const hasLegacyStarterData = useMemo(() => {
+    const legacyCustomerSet = new Set<string>(LEGACY_STARTER_CUSTOMER_IDS);
+    const legacyTxSet = new Set<string>(LEGACY_STARTER_TX_IDS);
+    return (
+      customers.some((c) => legacyCustomerSet.has(c.id)) ||
+      transactions.some((t) => legacyTxSet.has(t.id))
+    );
+  }, [customers, transactions]);
+
   // Derive real-time KPI statistics from Firestore collections
   const stats: AdminStats = useMemo(() => {
     const activeAccounts = customers.filter((c) => c.status === 'ACTIVE').length;
@@ -269,7 +322,7 @@ export function AdminDashboard() {
 
     const monthlyMap = new Map<string, { depositsCents: number; withdrawalsCents: number }>();
     approvedTxs.forEach((t) => {
-      const month = (t.createdAt || new Date().toISOString()).slice(0, 7);
+      const month = (t.transactionDate || t.createdAt || new Date().toISOString()).slice(0, 7);
       const entry = monthlyMap.get(month) || { depositsCents: 0, withdrawalsCents: 0 };
       if (t.type === 'DEPOSIT') {
         entry.depositsCents += t.amountCents;
@@ -341,6 +394,56 @@ export function AdminDashboard() {
     });
   };
 
+  const openEditTxModal = (t: BankTransaction) => {
+    const oldImpact = getTransactionSignedImpactCents(
+      t.type,
+      t.amountCents,
+      t.status,
+      t.description
+    );
+    setEditTxTarget(t);
+    setEditTxError('');
+    setEditTxForm({
+      type: t.type,
+      category: t.category,
+      amountEuros: (t.amountCents / 100).toFixed(2),
+      merchantOrCounterparty: t.merchantOrCounterparty,
+      description: t.description,
+      status: t.status,
+      transactionDate: (t.transactionDate || t.createdAt).slice(0, 10),
+      reviewNote: t.reviewNote,
+      syncCustomerBalance: oldImpact !== null,
+    });
+  };
+
+  const openNewTxModal = (preselectedCustomerId?: string) => {
+    setNewTxError('');
+    setNewTxForm({
+      customerId: preselectedCustomerId || customers[0]?.id || '',
+      type: 'DEPOSIT',
+      category: 'Cash Point Deposit',
+      amountEuros: '100.00',
+      merchantOrCounterparty: '',
+      description: '',
+      status: 'APPROVED',
+      transactionDate: new Date().toISOString().slice(0, 10),
+      reviewNote: '',
+      syncCustomerBalance: true,
+    });
+    setNewTxModalOpen(true);
+  };
+
+  const openDeleteTxModal = (t: BankTransaction) => {
+    const impact = getTransactionSignedImpactCents(
+      t.type,
+      t.amountCents,
+      t.status,
+      t.description
+    );
+    setReverseBalanceOnDelete(impact !== null && impact !== 0);
+    setDeleteTxTarget(t);
+  };
+
   const handleExportCsv = () => {
     const headers = [
       'txCode',
@@ -350,8 +453,9 @@ export function AdminDashboard() {
       'category',
       'amountEur',
       'status',
+      'merchantOrCounterparty',
       'description',
-      'createdAt',
+      'date',
     ];
     const rows = transactions.map((t) =>
       [
@@ -362,8 +466,9 @@ export function AdminDashboard() {
         sanitizeCsvCell(t.category),
         sanitizeCsvCell((t.amountCents / 100).toFixed(2)),
         sanitizeCsvCell(t.status),
+        sanitizeCsvCell(t.merchantOrCounterparty),
         sanitizeCsvCell(t.description),
-        sanitizeCsvCell(t.createdAt),
+        sanitizeCsvCell(t.transactionDate || t.createdAt),
       ].join(',')
     );
     const csvText = [headers.join(','), ...rows].join('\n');
@@ -431,6 +536,8 @@ export function AdminDashboard() {
         t.txCode.toLowerCase().includes(q) ||
         t.customerName.toLowerCase().includes(q) ||
         t.accountNumber.toLowerCase().includes(q) ||
+        t.merchantOrCounterparty.toLowerCase().includes(q) ||
+        t.category.toLowerCase().includes(q) ||
         t.description.toLowerCase().includes(q)
       );
     }
@@ -586,6 +693,37 @@ export function AdminDashboard() {
         </header>
 
         <main className="flex-1 p-6 max-w-[1280px] w-full mx-auto">
+          {!loading && isSuperAdmin && hasLegacyStarterData && (
+            <div className="mb-5 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+              <span>
+                Default sample accounts from initial setup are still in Firestore. You can remove them permanently so only your own customer records remain.
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  askConfirm({
+                    title: 'Remove Default Sample Data',
+                    description:
+                      'Permanently delete the initial sample accounts (Camille Laurent, Lucas Moreau, Inès Benali, Thomas Lefèvre, Chloé Garnier) and their sample transactions from Firestore? Your own created accounts will not be affected.',
+                    confirmLabel: 'Remove Sample Data',
+                    variant: 'danger',
+                    action: async () => {
+                      const removed = await adminClearStarterDemoData(adminRecord);
+                      pushToast(
+                        'success',
+                        removed > 0
+                          ? `Removed ${removed} default sample account(s) from Firestore.`
+                          : 'Legacy sample records removed from Firestore.'
+                      );
+                    },
+                  })
+                }
+                className="px-3.5 py-1.5 rounded-lg bg-amber-900 text-white font-semibold hover:bg-amber-800 whitespace-nowrap"
+              >
+                Remove Default Sample Data
+              </button>
+            </div>
+          )}
           {loading ? (
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
               {[1, 2, 3, 4].map((n) => (
@@ -1024,14 +1162,26 @@ export function AdminDashboard() {
                         </>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleExportCsv}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-neutral-950 text-white text-xs font-semibold hover:bg-neutral-800"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      <span>Export CSV</span>
-                    </button>
+                    <div className="flex items-center gap-2.5">
+                      {canApproveTx && activeTab === 'transactions' && customers.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => openNewTxModal()}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold hover:bg-[#efd200]"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>Add Transaction</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleExportCsv}
+                        className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-neutral-950 text-white text-xs font-semibold hover:bg-neutral-800"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>Export CSV</span>
+                      </button>
+                    </div>
                   </div>
 
                   <div className="overflow-x-auto rounded-2xl bg-white border border-stone-200">
@@ -1041,7 +1191,7 @@ export function AdminDashboard() {
                           <th className="py-3 px-4">Transaction ID</th>
                           <th className="py-3 px-4">Customer &amp; Account</th>
                           <th className="py-3 px-4">Type</th>
-                          <th className="py-3 px-4">Description</th>
+                          <th className="py-3 px-4">Counterparty &amp; Description</th>
                           <th className="py-3 px-4 text-right">Amount</th>
                           <th className="py-3 px-4">Date</th>
                           <th className="py-3 px-4">Status</th>
@@ -1061,14 +1211,17 @@ export function AdminDashboard() {
                                 </div>
                               </td>
                               <td className="py-3 px-4 text-xs">{t.type.replace('_', ' ')}</td>
-                              <td className="py-3 px-4 text-xs text-neutral-600 max-w-[220px] truncate">
-                                {t.description}
+                              <td className="py-3 px-4 text-xs max-w-[240px]">
+                                <div className="font-medium text-neutral-900 truncate">
+                                  {t.merchantOrCounterparty}
+                                </div>
+                                <div className="text-neutral-500 truncate">{t.description}</div>
                               </td>
                               <td className="py-3 px-4 text-right font-mono font-bold tabular-nums">
                                 {formatEuros(t.amountCents)}
                               </td>
-                              <td className="py-3 px-4 font-mono text-xs text-neutral-500">
-                                {t.createdAt.slice(0, 10)}
+                              <td className="py-3 px-4 font-mono text-xs text-neutral-500 whitespace-nowrap">
+                                {(t.transactionDate || t.createdAt).slice(0, 10)}
                               </td>
                               <td className="py-3 px-4">
                                 <span
@@ -1089,10 +1242,19 @@ export function AdminDashboard() {
                                 <button
                                   type="button"
                                   onClick={() => setSelectedTx(t)}
-                                  className="px-2.5 py-1 rounded-lg border border-stone-300 text-xs font-medium"
+                                  className="px-2.5 py-1 rounded-lg border border-stone-300 text-xs font-medium hover:bg-stone-100"
                                 >
                                   Details
                                 </button>
+                                {canApproveTx && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditTxModal(t)}
+                                    className="px-2.5 py-1 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold hover:bg-[#efd200]"
+                                  >
+                                    Edit
+                                  </button>
+                                )}
                                 {canApproveTx && targetCust && t.status === 'PENDING' && (
                                   <>
                                     <button
@@ -1183,6 +1345,16 @@ export function AdminDashboard() {
                                       Cancel
                                     </button>
                                   )}
+                                {canApproveTx && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openDeleteTxModal(t)}
+                                    className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 align-middle"
+                                    aria-label="Delete transaction"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
                               </td>
                             </tr>
                           );
@@ -1558,19 +1730,55 @@ export function AdminDashboard() {
             </div>
 
             <div>
-              <h4 className="font-semibold text-sm mb-2">Customer Transactions</h4>
+              <div className="flex items-center justify-between mb-2">
+                <h4 className="font-semibold text-sm">Customer Transactions</h4>
+                {canApproveTx && (
+                  <button
+                    type="button"
+                    onClick={() => openNewTxModal(selectedCustomerDrawer.customer.id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold hover:bg-[#efd200]"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>Add Transaction</span>
+                  </button>
+                )}
+              </div>
               <div className="divide-y divide-stone-200 border border-stone-200 rounded-xl">
                 {selectedCustomerDrawer.transactions.map((t) => (
-                  <div key={t.id} className="p-3 flex justify-between text-xs">
-                    <div>
-                      <div className="font-semibold">
-                        {t.txCode} · {t.type}
+                  <div key={t.id} className="p-3 flex items-center justify-between gap-3 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-semibold truncate">
+                        {t.txCode} · {t.type.replace('_', ' ')} · {(t.transactionDate || t.createdAt).slice(0, 10)}
                       </div>
-                      <div className="text-neutral-500">{t.description}</div>
+                      <div className="text-neutral-700 font-medium truncate">
+                        {t.merchantOrCounterparty}
+                      </div>
+                      <div className="text-neutral-500 truncate">{t.description}</div>
                     </div>
-                    <div className="text-right font-mono">
-                      <div className="font-bold">{formatEuros(t.amountCents)}</div>
-                      <div>{t.status}</div>
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <div className="text-right font-mono">
+                        <div className="font-bold">{formatEuros(t.amountCents)}</div>
+                        <div>{t.status}</div>
+                      </div>
+                      {canApproveTx && (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openEditTxModal(t)}
+                            className="px-2 py-1 rounded-md border border-stone-300 text-[11px] font-semibold hover:bg-stone-100"
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openDeleteTxModal(t)}
+                            className="p-1 rounded-md text-red-600 hover:bg-red-50"
+                            aria-label="Delete transaction"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -1608,6 +1816,11 @@ export function AdminDashboard() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white border border-stone-200 p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <h3 className="font-display text-lg font-bold">Create Customer Profile</h3>
+            {newCustomerError && (
+              <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
+                {newCustomerError}
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium mb-1">First Name</label>
@@ -1617,6 +1830,7 @@ export function AdminDashboard() {
                   onChange={(e) =>
                     setNewCustomerForm((f) => ({ ...f, firstName: e.target.value }))
                   }
+                  placeholder="First Name"
                   className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
                 />
               </div>
@@ -1628,6 +1842,7 @@ export function AdminDashboard() {
                   onChange={(e) =>
                     setNewCustomerForm((f) => ({ ...f, lastName: e.target.value }))
                   }
+                  placeholder="Last Name"
                   className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
                 />
               </div>
@@ -1638,6 +1853,7 @@ export function AdminDashboard() {
                 type="email"
                 value={newCustomerForm.email}
                 onChange={(e) => setNewCustomerForm((f) => ({ ...f, email: e.target.value }))}
+                placeholder="client@example.com"
                 className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
               />
             </div>
@@ -1677,6 +1893,7 @@ export function AdminDashboard() {
                 type="text"
                 value={newCustomerForm.phone}
                 onChange={(e) => setNewCustomerForm((f) => ({ ...f, phone: e.target.value }))}
+                placeholder="+33 6 12 34 56 78"
                 className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
               />
             </div>
@@ -1688,6 +1905,7 @@ export function AdminDashboard() {
                 onChange={(e) =>
                   setNewCustomerForm((f) => ({ ...f, addressLine: e.target.value }))
                 }
+                placeholder="Street Address"
                 className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
               />
             </div>
@@ -1712,14 +1930,21 @@ export function AdminDashboard() {
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setNewCustomerModal(false)}
-                className="px-4 py-2 rounded-lg border border-stone-300 text-xs font-medium"
+                disabled={creatingCustomer}
+                onClick={() => {
+                  setNewCustomerError('');
+                  setNewCustomerModal(false);
+                }}
+                className="px-4 py-2 rounded-lg border border-stone-300 text-xs font-medium disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="button"
+                disabled={creatingCustomer}
                 onClick={async () => {
+                  setNewCustomerError('');
+                  setCreatingCustomer(true);
                   try {
                     await adminCreateCustomer(adminRecord, {
                       firstName: newCustomerForm.firstName,
@@ -1737,21 +1962,25 @@ export function AdminDashboard() {
                       firstName: '',
                       lastName: '',
                       email: '',
-                      phone: '+33 6 ',
+                      phone: '',
                       balanceEuros: '0.00',
                       cardTier: 'CLASSIC',
-                      addressLine: '18 Rue de Rivoli',
-                      postalCode: '75004',
-                      city: 'Paris',
+                      addressLine: '',
+                      postalCode: '',
+                      city: '',
                     });
-                    pushToast('success', 'Customer account created in Firestore.');
+                    pushToast('success', 'Customer account saved permanently in Firestore.');
                   } catch (err: any) {
-                    pushToast('error', err.message || 'Could not create customer.');
+                    const msg = err.message || 'Could not create customer.';
+                    setNewCustomerError(msg);
+                    pushToast('error', msg);
+                  } finally {
+                    setCreatingCustomer(false);
                   }
                 }}
-                className="px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold"
+                className="px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold disabled:opacity-50"
               >
-                Create Customer
+                {creatingCustomer ? 'Saving to Firestore...' : 'Create Customer'}
               </button>
             </div>
           </div>
@@ -2033,6 +2262,16 @@ export function AdminDashboard() {
               <span className="font-mono">{selectedTx.accountNumber}</span>
             </div>
             <div className="flex justify-between">
+              <span className="text-neutral-500">Date</span>
+              <span className="font-mono">
+                {(selectedTx.transactionDate || selectedTx.createdAt).slice(0, 10)}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-neutral-500">Counterparty</span>
+              <span className="font-medium">{selectedTx.merchantOrCounterparty}</span>
+            </div>
+            <div className="flex justify-between">
               <span className="text-neutral-500">Type / Category</span>
               <span>
                 {selectedTx.type} · {selectedTx.category}
@@ -2056,9 +2295,554 @@ export function AdminDashboard() {
                 <span>{selectedTx.reviewNote}</span>
               </div>
             )}
+            {canApproveTx && (
+              <div className="flex justify-end gap-2 pt-3 border-t border-stone-200">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = selectedTx;
+                    setSelectedTx(null);
+                    openDeleteTxModal(target);
+                  }}
+                  className="px-3.5 py-2 rounded-lg border border-red-200 text-red-700 text-xs font-semibold hover:bg-red-50"
+                >
+                  Delete
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = selectedTx;
+                    setSelectedTx(null);
+                    openEditTxModal(target);
+                  }}
+                  className="px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold hover:bg-[#efd200]"
+                >
+                  Edit Transaction
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
+
+      {/* Edit Transaction History Modal */}
+      {editTxTarget && (() => {
+        const targetCust = customerById.get(editTxTarget.customerId);
+        const oldImpact = getTransactionSignedImpactCents(
+          editTxTarget.type,
+          editTxTarget.amountCents,
+          editTxTarget.status,
+          editTxTarget.description
+        );
+        const parsedCents = Math.round(Number(editTxForm.amountEuros || 0) * 100);
+        const validAmount = Number.isFinite(parsedCents) && parsedCents > 0;
+        const newImpact = validAmount
+          ? getTransactionSignedImpactCents(
+              editTxForm.type,
+              parsedCents,
+              editTxForm.status,
+              editTxForm.description
+            )
+          : null;
+        const canSync = Boolean(targetCust && oldImpact !== null && newImpact !== null);
+        const balanceDeltaCents =
+          canSync && editTxForm.syncCustomerBalance && oldImpact !== null && newImpact !== null
+            ? newImpact - oldImpact
+            : 0;
+        const previewBalanceCents = targetCust
+          ? targetCust.balanceCents + balanceDeltaCents
+          : 0;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div className="w-full max-w-lg rounded-2xl bg-white border border-stone-200 p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+              <div className="flex items-start justify-between border-b border-stone-200 pb-3">
+                <div>
+                  <h3 className="font-display text-lg font-bold">Edit Transaction History</h3>
+                  <p className="text-xs font-mono text-neutral-500 mt-0.5">
+                    {editTxTarget.txCode} · {editTxTarget.customerName} ({editTxTarget.accountNumber})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingTxEdit}
+                  onClick={() => setEditTxTarget(null)}
+                  className="p-1 rounded-lg hover:bg-stone-100"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              {editTxError && (
+                <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
+                  {editTxError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Transaction Type</label>
+                  <select
+                    value={editTxForm.type}
+                    onChange={(e) =>
+                      setEditTxForm((f) => ({ ...f, type: e.target.value as TransactionType }))
+                    }
+                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                  >
+                    <option value="DEPOSIT">DEPOSIT</option>
+                    <option value="CARD_PAYMENT">CARD_PAYMENT</option>
+                    <option value="SEPA_TRANSFER">SEPA_TRANSFER</option>
+                    <option value="WITHDRAWAL">WITHDRAWAL</option>
+                    <option value="BALANCE_ADJUSTMENT">BALANCE_ADJUSTMENT</option>
+                    <option value="DEMO_ADJUSTMENT">DEMO_ADJUSTMENT</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Status</label>
+                  <select
+                    value={editTxForm.status}
+                    onChange={(e) =>
+                      setEditTxForm((f) => ({
+                        ...f,
+                        status: e.target.value as TransactionStatus,
+                      }))
+                    }
+                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                  >
+                    <option value="APPROVED">APPROVED</option>
+                    <option value="PENDING">PENDING</option>
+                    <option value="REJECTED">REJECTED</option>
+                    <option value="CANCELLED">CANCELLED</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Amount (EUR)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    value={editTxForm.amountEuros}
+                    onChange={(e) =>
+                      setEditTxForm((f) => ({ ...f, amountEuros: e.target.value }))
+                    }
+                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Transaction Date</label>
+                  <input
+                    type="date"
+                    value={editTxForm.transactionDate}
+                    onChange={(e) =>
+                      setEditTxForm((f) => ({ ...f, transactionDate: e.target.value }))
+                    }
+                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Merchant / Counterparty</label>
+                  <input
+                    type="text"
+                    value={editTxForm.merchantOrCounterparty}
+                    onChange={(e) =>
+                      setEditTxForm((f) => ({ ...f, merchantOrCounterparty: e.target.value }))
+                    }
+                    maxLength={120}
+                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Category</label>
+                  <input
+                    type="text"
+                    value={editTxForm.category}
+                    onChange={(e) => setEditTxForm((f) => ({ ...f, category: e.target.value }))}
+                    maxLength={60}
+                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium mb-1">Description</label>
+                <input
+                  type="text"
+                  value={editTxForm.description}
+                  onChange={(e) => setEditTxForm((f) => ({ ...f, description: e.target.value }))}
+                  maxLength={200}
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium mb-1">Admin Review Note</label>
+                <input
+                  type="text"
+                  value={editTxForm.reviewNote}
+                  onChange={(e) => setEditTxForm((f) => ({ ...f, reviewNote: e.target.value }))}
+                  maxLength={240}
+                  placeholder="Optional internal note"
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              {targetCust && (
+                <div className="rounded-xl bg-[#FFE000]/20 border border-[#FFE000] p-3.5 space-y-2">
+                  <label className="flex items-center gap-2 text-xs font-semibold text-neutral-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={canSync && editTxForm.syncCustomerBalance}
+                      disabled={!canSync}
+                      onChange={(e) =>
+                        setEditTxForm((f) => ({ ...f, syncCustomerBalance: e.target.checked }))
+                      }
+                      className="h-4 w-4 accent-[#FFE000]"
+                    />
+                    <span>Sync customer account balance automatically</span>
+                  </label>
+                  <div className="text-[11px] text-neutral-700 font-mono">
+                    {canSync ? (
+                      <>
+                        Current: {formatEuros(targetCust.balanceCents)} → New:{' '}
+                        <span className="font-bold">{formatEuros(previewBalanceCents)}</span> (
+                        {balanceDeltaCents >= 0 ? '+' : '-'}
+                        {formatEuros(Math.abs(balanceDeltaCents))})
+                      </>
+                    ) : (
+                      'Automatic balance sync is unavailable for this adjustment type; only the transaction record will be updated.'
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={savingTxEdit}
+                  onClick={() => setEditTxTarget(null)}
+                  className="px-4 py-2 rounded-lg border border-stone-300 text-xs font-medium disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={savingTxEdit}
+                  onClick={async () => {
+                    setEditTxError('');
+                    setSavingTxEdit(true);
+                    try {
+                      await adminEditTransaction(adminRecord, editTxTarget, targetCust, {
+                        type: editTxForm.type,
+                        category: editTxForm.category,
+                        amountEuros: Number(editTxForm.amountEuros),
+                        description: editTxForm.description,
+                        merchantOrCounterparty: editTxForm.merchantOrCounterparty,
+                        status: editTxForm.status,
+                        transactionDate: editTxForm.transactionDate,
+                        reviewNote: editTxForm.reviewNote,
+                        syncCustomerBalance: canSync && editTxForm.syncCustomerBalance,
+                      });
+                      setEditTxTarget(null);
+                      pushToast('success', `Transaction ${editTxTarget.txCode} updated in Firestore.`);
+                    } catch (err: any) {
+                      const msg = err.message || 'Could not update transaction.';
+                      setEditTxError(msg);
+                      pushToast('error', msg);
+                    } finally {
+                      setSavingTxEdit(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold disabled:opacity-50"
+                >
+                  {savingTxEdit ? 'Saving...' : 'Save Transaction'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Add Transaction Modal */}
+      {newTxModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white border border-stone-200 p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between border-b border-stone-200 pb-3">
+              <div>
+                <h3 className="font-display text-lg font-bold">Add Transaction Record</h3>
+                <p className="text-xs text-neutral-500 mt-0.5">
+                  Create a persistent transaction entry in the customer&apos;s ledger.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={creatingTx}
+                onClick={() => setNewTxModalOpen(false)}
+                className="p-1 rounded-lg hover:bg-stone-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {newTxError && (
+              <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
+                {newTxError}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-medium mb-1">Customer Account</label>
+              <select
+                value={newTxForm.customerId}
+                onChange={(e) => setNewTxForm((f) => ({ ...f, customerId: e.target.value }))}
+                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+              >
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.firstName} {c.lastName} · {c.accountNumber} ({formatEuros(c.balanceCents)})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">Transaction Type</label>
+                <select
+                  value={newTxForm.type}
+                  onChange={(e) =>
+                    setNewTxForm((f) => ({
+                      ...f,
+                      type: e.target.value as 'DEPOSIT' | 'WITHDRAWAL' | 'CARD_PAYMENT' | 'SEPA_TRANSFER',
+                    }))
+                  }
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                >
+                  <option value="DEPOSIT">DEPOSIT (+)</option>
+                  <option value="CARD_PAYMENT">CARD_PAYMENT (-)</option>
+                  <option value="SEPA_TRANSFER">SEPA_TRANSFER (-)</option>
+                  <option value="WITHDRAWAL">WITHDRAWAL (-)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Status</label>
+                <select
+                  value={newTxForm.status}
+                  onChange={(e) =>
+                    setNewTxForm((f) => ({ ...f, status: e.target.value as TransactionStatus }))
+                  }
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                >
+                  <option value="APPROVED">APPROVED</option>
+                  <option value="PENDING">PENDING</option>
+                  <option value="REJECTED">REJECTED</option>
+                  <option value="CANCELLED">CANCELLED</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">Amount (EUR)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  value={newTxForm.amountEuros}
+                  onChange={(e) => setNewTxForm((f) => ({ ...f, amountEuros: e.target.value }))}
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-mono font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Transaction Date</label>
+                <input
+                  type="date"
+                  value={newTxForm.transactionDate}
+                  onChange={(e) =>
+                    setNewTxForm((f) => ({ ...f, transactionDate: e.target.value }))
+                  }
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">Merchant / Counterparty</label>
+                <input
+                  type="text"
+                  value={newTxForm.merchantOrCounterparty}
+                  onChange={(e) =>
+                    setNewTxForm((f) => ({ ...f, merchantOrCounterparty: e.target.value }))
+                  }
+                  placeholder="e.g. Carrefour Market"
+                  maxLength={120}
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Category</label>
+                <input
+                  type="text"
+                  value={newTxForm.category}
+                  onChange={(e) => setNewTxForm((f) => ({ ...f, category: e.target.value }))}
+                  placeholder="e.g. Groceries"
+                  maxLength={60}
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium mb-1">Description</label>
+              <input
+                type="text"
+                value={newTxForm.description}
+                onChange={(e) => setNewTxForm((f) => ({ ...f, description: e.target.value }))}
+                placeholder="Transaction description"
+                maxLength={200}
+                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+              />
+            </div>
+
+            <label className="flex items-center gap-2 text-xs font-semibold text-neutral-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={newTxForm.syncCustomerBalance}
+                onChange={(e) =>
+                  setNewTxForm((f) => ({ ...f, syncCustomerBalance: e.target.checked }))
+                }
+                className="h-4 w-4 accent-[#FFE000]"
+              />
+              <span>Update customer&apos;s account balance when status is APPROVED</span>
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={creatingTx}
+                onClick={() => setNewTxModalOpen(false)}
+                className="px-4 py-2 rounded-lg border border-stone-300 text-xs font-medium disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={creatingTx}
+                onClick={async () => {
+                  const targetCust = customerById.get(newTxForm.customerId);
+                  if (!targetCust) {
+                    setNewTxError('Please select a customer account.');
+                    return;
+                  }
+                  setNewTxError('');
+                  setCreatingTx(true);
+                  try {
+                    const code = await adminCreateTransaction(adminRecord, targetCust, {
+                      type: newTxForm.type,
+                      category: newTxForm.category,
+                      amountEuros: Number(newTxForm.amountEuros),
+                      description: newTxForm.description,
+                      merchantOrCounterparty: newTxForm.merchantOrCounterparty,
+                      status: newTxForm.status,
+                      transactionDate: newTxForm.transactionDate,
+                      reviewNote: newTxForm.reviewNote,
+                      syncCustomerBalance: newTxForm.syncCustomerBalance,
+                    });
+                    setNewTxModalOpen(false);
+                    pushToast('success', `Transaction ${code} added permanently in Firestore.`);
+                  } catch (err: any) {
+                    const msg = err.message || 'Could not create transaction.';
+                    setNewTxError(msg);
+                    pushToast('error', msg);
+                  } finally {
+                    setCreatingTx(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold disabled:opacity-50"
+              >
+                {creatingTx ? 'Saving...' : 'Add Transaction'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Transaction Confirmation Modal */}
+      {deleteTxTarget && (() => {
+        const targetCust = customerById.get(deleteTxTarget.customerId);
+        const impact = getTransactionSignedImpactCents(
+          deleteTxTarget.type,
+          deleteTxTarget.amountCents,
+          deleteTxTarget.status,
+          deleteTxTarget.description
+        );
+        const hasBalanceImpact = Boolean(targetCust && impact !== null && impact !== 0);
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div className="w-full max-w-md rounded-2xl bg-white border border-stone-200 p-6 space-y-4">
+              <h3 className="font-display text-lg font-bold">Delete Transaction Record</h3>
+              <p className="text-xs text-neutral-600 leading-relaxed">
+                Permanently remove <span className="font-mono font-semibold">{deleteTxTarget.txCode}</span> ({deleteTxTarget.merchantOrCounterparty} · {formatEuros(deleteTxTarget.amountCents)}) from Firestore? This cannot be undone.
+              </p>
+              {hasBalanceImpact && targetCust && impact !== null && (
+                <label className="flex items-start gap-2 rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={reverseBalanceOnDelete}
+                    onChange={(e) => setReverseBalanceOnDelete(e.target.checked)}
+                    className="h-4 w-4 accent-[#FFE000] mt-0.5"
+                  />
+                  <span>
+                    Reverse this transaction&apos;s balance effect ({impact > 0 ? '-' : '+'}
+                    {formatEuros(Math.abs(impact))}) on {targetCust.accountNumber} (New balance:{' '}
+                    {formatEuros(targetCust.balanceCents - impact)})
+                  </span>
+                </label>
+              )}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={deletingTx}
+                  onClick={() => setDeleteTxTarget(null)}
+                  className="px-4 py-2 rounded-lg border border-stone-300 text-xs font-medium disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingTx}
+                  onClick={async () => {
+                    setDeletingTx(true);
+                    try {
+                      await adminDeleteTransaction(
+                        adminRecord,
+                        deleteTxTarget,
+                        targetCust,
+                        hasBalanceImpact && reverseBalanceOnDelete
+                      );
+                      setDeleteTxTarget(null);
+                      pushToast('success', 'Transaction deleted from Firestore.');
+                    } catch (err: any) {
+                      pushToast('error', err.message || 'Could not delete transaction.');
+                    } finally {
+                      setDeletingTx(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50"
+                >
+                  {deletingTx ? 'Deleting...' : 'Delete Transaction'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Add Admin Modal */}
       {newAdminModal && (

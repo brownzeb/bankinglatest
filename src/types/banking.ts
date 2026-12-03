@@ -83,6 +83,7 @@ export interface BankTransaction {
   reviewedByName: string;
   reviewNote: string;
   recipientCustomerId: string;
+  transactionDate?: string;
   createdAt: string;
   updatedAt: string;
 }

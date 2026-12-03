@@ -25,7 +25,6 @@ import {
 import { useApp } from '../../context/AppContext';
 import { BankTransaction, CustomerAccount, CustomerNotification } from '../../types/banking';
 import { formatEuros } from '../ui/ConfirmDialog';
-import { syncFirebasePreferences } from '../../lib/firebase';
 import {
   createCustomerOperation,
   findOrCreateCustomerForUser,
@@ -68,12 +67,13 @@ export function CustomerDashboard() {
     navigate,
     theme,
     toggleTheme,
+    balanceHidden: hideBalance,
+    toggleBalanceHidden,
     pushToast,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<CustomerTab>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [hideBalance, setHideBalance] = useState(false);
   const [loading, setLoading] = useState(true);
   const [account, setAccount] = useState<CustomerAccount | null>(customerAccount);
   const [transactions, setTransactions] = useState<BankTransaction[]>([]);
@@ -184,11 +184,7 @@ export function CustomerDashboard() {
   }, [authReady, firebaseUser, navigate, pushToast]);
 
   const handleToggleBalance = () => {
-    const next = !hideBalance;
-    setHideBalance(next);
-    if (firebaseUser) {
-      syncFirebasePreferences(next, theme).catch(() => {});
-    }
+    toggleBalanceHidden();
   };
 
   const handleLogout = async () => {
@@ -589,7 +585,7 @@ export function CustomerDashboard() {
                               <div className="min-w-0">
                                 <div className="text-sm font-medium truncate">{tx.merchantOrCounterparty}</div>
                                 <div className="text-xs text-neutral-500 truncate">
-                                  {tx.description} · <StatusTextBadge status={tx.status} />
+                                  {(tx.transactionDate || tx.createdAt).slice(0, 10)} · {tx.description} · <StatusTextBadge status={tx.status} />
                                 </div>
                               </div>
                             </div>
@@ -661,6 +657,7 @@ export function CustomerDashboard() {
                       <thead>
                         <tr className="border-b border-stone-200 dark:border-neutral-800 bg-stone-50 dark:bg-neutral-950/60 text-xs font-semibold text-neutral-500">
                           <th className="py-3 px-4">Ref ID</th>
+                          <th className="py-3 px-4">Date</th>
                           <th className="py-3 px-4">Counterparty & Description</th>
                           <th className="py-3 px-4">Type</th>
                           <th className="py-3 px-4">Status</th>
@@ -671,6 +668,9 @@ export function CustomerDashboard() {
                         {filteredTransactions.map((tx) => (
                           <tr key={tx.id} className="hover:bg-stone-50 dark:hover:bg-neutral-800/40">
                             <td className="py-3 px-4 font-mono text-xs">{tx.txCode}</td>
+                            <td className="py-3 px-4 font-mono text-xs text-neutral-500 whitespace-nowrap">
+                              {(tx.transactionDate || tx.createdAt).slice(0, 10)}
+                            </td>
                             <td className="py-3 px-4">
                               <div className="font-medium">{tx.merchantOrCounterparty}</div>
                               <div className="text-xs text-neutral-500">{tx.description}</div>
@@ -689,7 +689,7 @@ export function CustomerDashboard() {
                         ))}
                         {filteredTransactions.length === 0 && (
                           <tr>
-                            <td colSpan={5} className="py-10 text-center text-sm text-neutral-500">
+                            <td colSpan={6} className="py-10 text-center text-sm text-neutral-500">
                               No transactions match the current filter.
                             </td>
                           </tr>

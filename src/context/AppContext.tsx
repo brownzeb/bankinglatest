@@ -1,6 +1,11 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
-import { auth, signOutFirebase, syncFirebasePreferences } from '../lib/firebase';
+import {
+  auth,
+  loadFirebasePreferences,
+  signOutFirebase,
+  syncFirebasePreferences,
+} from '../lib/firebase';
 import { AdminRecord, AuthUser, CustomerAccount } from '../types/banking';
 
 export type AppRoute =
@@ -29,6 +34,8 @@ interface AppContextValue {
   navigate: (to: AppRoute) => void;
   theme: 'light' | 'dark';
   toggleTheme: () => void;
+  balanceHidden: boolean;
+  toggleBalanceHidden: () => void;
   authReady: boolean;
   firebaseUser: FirebaseUser | null;
   customerAccount: CustomerAccount | null;
@@ -75,6 +82,7 @@ const AppContext = createContext<AppContextValue | null>(null);
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [route, setRoute] = useState<AppRoute>(() => parseRoute(window.location.pathname));
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  const [balanceHidden, setBalanceHidden] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [customerAccount, setCustomerAccount] = useState<CustomerAccount | null>(null);
@@ -91,17 +99,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
-    if (firebaseUser) {
-      syncFirebasePreferences(false, theme).catch(() => {});
-    }
-  }, [theme, firebaseUser]);
+  }, [theme]);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (!user) {
         setCustomerAccount(null);
         setAdminRecord(null);
+        setBalanceHidden(false);
+        setAuthReady(true);
+        return;
+      }
+      try {
+        const prefs = await loadFirebasePreferences(user.uid);
+        if (prefs) {
+          setTheme(prefs.theme);
+          setBalanceHidden(prefs.balanceHidden);
+        }
+      } catch {
+        // Non-fatal if preference doc doesn't exist yet
       }
       setAuthReady(true);
     });
@@ -117,13 +134,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const toggleTheme = useCallback(() => {
-    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
-  }, []);
+    setTheme((prev) => {
+      const next = prev === 'light' ? 'dark' : 'light';
+      if (firebaseUser) {
+        syncFirebasePreferences(balanceHidden, next).catch(() => {});
+      }
+      return next;
+    });
+  }, [firebaseUser, balanceHidden]);
+
+  const toggleBalanceHidden = useCallback(() => {
+    setBalanceHidden((prev) => {
+      const next = !prev;
+      if (firebaseUser) {
+        syncFirebasePreferences(next, theme).catch(() => {});
+      }
+      return next;
+    });
+  }, [firebaseUser, theme]);
 
   const signOutAll = useCallback(async () => {
     await signOutFirebase().catch(() => {});
     setCustomerAccount(null);
     setAdminRecord(null);
+    setBalanceHidden(false);
   }, []);
 
   const dismissToast = useCallback((id: number) => {
@@ -202,6 +236,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         navigate,
         theme,
         toggleTheme,
+        balanceHidden,
+        toggleBalanceHidden,
         authReady,
         firebaseUser,
         customerAccount,

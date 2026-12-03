@@ -24,6 +24,8 @@ import {
   ContactMessageRecord,
   CustomerAccount,
   CustomerNotification,
+  TransactionStatus,
+  TransactionType,
 } from '../types/banking';
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'thomaspascal079@gmail.com';
@@ -108,9 +110,45 @@ function mapTxDoc(id: string, data: Record<string, any>): BankTransaction {
     reviewedByName: String(data.reviewedByName || ''),
     reviewNote: String(data.reviewNote || ''),
     recipientCustomerId: String(data.recipientCustomerId || ''),
+    transactionDate:
+      typeof data.transactionDate === 'string' && data.transactionDate.trim()
+        ? data.transactionDate.trim()
+        : undefined,
     createdAt: toIsoString(data.createdAt),
     updatedAt: toIsoString(data.updatedAt),
   };
+}
+
+function sortTransactionsDesc(a: BankTransaction, b: BankTransaction): number {
+  const dayA = (a.transactionDate || a.createdAt).slice(0, 10);
+  const dayB = (b.transactionDate || b.createdAt).slice(0, 10);
+  if (dayB !== dayA) return dayB.localeCompare(dayA);
+  return b.createdAt.localeCompare(a.createdAt);
+}
+
+export function getTransactionSignedImpactCents(
+  type: TransactionType,
+  amountCents: number,
+  status: TransactionStatus,
+  description?: string
+): number | null {
+  if (status !== 'APPROVED') return 0;
+  if (type === 'DEPOSIT') return amountCents;
+  if (type === 'WITHDRAWAL' || type === 'CARD_PAYMENT' || type === 'SEPA_TRANSFER') {
+    return -amountCents;
+  }
+  const desc = (description || '').trim();
+  if (/\(\s*\+/.test(desc)) return amountCents;
+  if (/\(\s*-/.test(desc)) return -amountCents;
+  const match = desc.match(/from\s+([0-9]+(?:\.[0-9]+)?)\s*€\s+to\s+([0-9]+(?:\.[0-9]+)?)\s*€/i);
+  if (match) {
+    const prev = Number(match[1]);
+    const next = Number(match[2]);
+    if (Number.isFinite(prev) && Number.isFinite(next)) {
+      return next >= prev ? amountCents : -amountCents;
+    }
+  }
+  return null;
 }
 
 function mapNotificationDoc(id: string, data: Record<string, any>): CustomerNotification {
@@ -184,17 +222,48 @@ export async function findOrCreateCustomerForUser(
   const emailLower = (user.email || '').trim().toLowerCase();
   const directPath = `customers/${user.uid}`;
 
+  const applyOnboardingIfProvided = async (
+    docId: string,
+    existingData: Record<string, any>
+  ): Promise<CustomerAccount> => {
+    if (!onboarding) {
+      return mapCustomerDoc(docId, existingData);
+    }
+    const patch: Record<string, any> = {};
+    const fn = onboarding.firstName?.trim().slice(0, 60);
+    const ln = onboarding.lastName?.trim().slice(0, 60);
+    const ph = onboarding.phone?.trim().slice(0, 30);
+    const addr = onboarding.addressLine?.trim().slice(0, 140);
+    const ct = onboarding.city?.trim().slice(0, 80);
+    const pc = onboarding.postalCode?.trim().slice(0, 20);
+    if (fn) patch.firstName = fn;
+    if (ln) patch.lastName = ln;
+    if (ph !== undefined && ph.length > 0) patch.phone = ph;
+    if (addr !== undefined && addr.length > 0) patch.addressLine = addr;
+    if (ct !== undefined && ct.length > 0) patch.city = ct;
+    if (pc !== undefined && pc.length > 0) patch.postalCode = pc;
+
+    if (Object.keys(patch).length > 0 && (existingData.status || 'ACTIVE') === 'ACTIVE') {
+      await updateDoc(doc(db, 'customers', docId), {
+        ...patch,
+        updatedAt: serverTimestamp(),
+      });
+      return mapCustomerDoc(docId, { ...existingData, ...patch });
+    }
+    return mapCustomerDoc(docId, existingData);
+  };
+
   try {
     const directSnap = await getDoc(doc(db, 'customers', user.uid));
     if (directSnap.exists()) {
-      return mapCustomerDoc(directSnap.id, directSnap.data());
+      return await applyOnboardingIfProvided(directSnap.id, directSnap.data());
     }
 
     const byUidQ = query(collection(db, 'customers'), where('ownerUid', '==', user.uid));
     const byUidSnap = await getDocs(byUidQ);
     if (!byUidSnap.empty) {
       const d = byUidSnap.docs[0];
-      return mapCustomerDoc(d.id, d.data());
+      return await applyOnboardingIfProvided(d.id, d.data());
     }
 
     if (emailLower) {
@@ -208,19 +277,19 @@ export async function findOrCreateCustomerForUser(
             ownerUid: user.uid,
             updatedAt: serverTimestamp(),
           });
-          return mapCustomerDoc(d.id, { ...data, ownerUid: user.uid });
+          return await applyOnboardingIfProvided(d.id, { ...data, ownerUid: user.uid });
         }
-        return mapCustomerDoc(d.id, data);
+        return await applyOnboardingIfProvided(d.id, data);
       }
     }
 
-    const displayParts = (user.displayName || 'Nickel Customer').trim().split(/\s+/);
+    const displayParts = (user.displayName || 'Nickel Client').trim().split(/\s+/);
     const firstName = (onboarding?.firstName?.trim() || displayParts[0] || 'Nickel').slice(0, 60);
     const lastName = (onboarding?.lastName?.trim() || displayParts.slice(1).join(' ') || 'Client').slice(0, 60);
-    const phone = (onboarding?.phone?.trim() || user.phoneNumber || '+33 6 00 00 00 00').slice(0, 30);
-    const addressLine = (onboarding?.addressLine?.trim() || '18 Rue de Rivoli').slice(0, 140);
-    const city = (onboarding?.city?.trim() || 'Paris').slice(0, 80);
-    const postalCode = (onboarding?.postalCode?.trim() || '75004').slice(0, 20);
+    const phone = (onboarding?.phone?.trim() || user.phoneNumber || '').slice(0, 30);
+    const addressLine = (onboarding?.addressLine?.trim() || '').slice(0, 140);
+    const city = (onboarding?.city?.trim() || '').slice(0, 80);
+    const postalCode = (onboarding?.postalCode?.trim() || '').slice(0, 20);
     const accountNumber = generateAccountNumber();
     const iban = generateFrenchIban();
     const cardLast4 = String(Math.floor(1000 + Math.random() * 9000));
@@ -311,7 +380,7 @@ export function subscribeCustomerTransactions(
 
   const emit = () => {
     const merged = new Map<string, BankTransaction>([...byEmailMap, ...byUidMap]);
-    const list = Array.from(merged.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const list = Array.from(merged.values()).sort(sortTransactionsDesc);
     onData(list);
   };
 
@@ -630,207 +699,79 @@ export async function resolveAdminRecord(user: FirebaseUser): Promise<AdminRecor
   }
 }
 
-let seedInFlight: Promise<void> | null = null;
+export const LEGACY_STARTER_CUSTOMER_IDS = [
+  'cust_camille_laurent',
+  'cust_lucas_moreau',
+  'cust_ines_benali',
+  'cust_thomas_lefevre',
+  'cust_chloe_garnier',
+] as const;
 
-export async function seedInitialDatabaseOnce(admin: AdminRecord): Promise<void> {
-  if (seedInFlight) return seedInFlight;
+export const LEGACY_STARTER_TX_IDS = [
+  'tx_1001',
+  'tx_1002',
+  'tx_1006',
+  'tx_1007',
+  'tx_1009',
+  'tx_1010',
+  'tx_1012',
+  'tx_1013',
+  'tx_1014',
+  'tx_1016',
+] as const;
 
-  seedInFlight = (async () => {
-    const seedRef = doc(db, 'system', 'seedState');
-    try {
-      const seedSnap = await getDoc(seedRef);
-      if (seedSnap.exists()) return;
+export async function seedInitialDatabaseOnce(_admin: AdminRecord): Promise<void> {
+  // Intentionally disabled: Nickel uses a real-time Firestore database with no auto-seeded demo records.
+}
 
-      const existingCustomers = await getDocs(collection(db, 'customers'));
-      const batch = writeBatch(db);
+export async function adminClearStarterDemoData(admin: AdminRecord): Promise<number> {
+  try {
+    const batch = writeBatch(db);
+    let count = 0;
 
-    if (existingCustomers.empty) {
-      const starters = [
-        {
-          id: 'cust_camille_laurent',
-          accountNumber: 'NVL-FR-4821-9034',
-          firstName: 'Camille',
-          lastName: 'Laurent',
-          email: 'camille.laurent@nickel.fr',
-          phone: '+33 6 42 18 90 12',
-          iban: 'FR76 1759 0001 4821 9034 1182 409',
-          balanceCents: 184265,
-          status: 'ACTIVE' as AccountStatus,
-          cardTier: 'METAL' as CardTier,
-          cardLast4: '4829',
-          cardExpiry: '09/29',
-          addressLine: '24 Rue des Martyrs',
-          city: 'Paris',
-          postalCode: '75009',
-        },
-        {
-          id: 'cust_lucas_moreau',
-          accountNumber: 'NVL-FR-3190-5542',
-          firstName: 'Lucas',
-          lastName: 'Moreau',
-          email: 'lucas.moreau@nickel.fr',
-          phone: '+33 6 77 31 44 08',
-          iban: 'FR76 1759 0001 3190 5542 7701 215',
-          balanceCents: 62450,
-          status: 'ACTIVE' as AccountStatus,
-          cardTier: 'CLASSIC' as CardTier,
-          cardLast4: '7194',
-          cardExpiry: '11/28',
-          addressLine: '12 Cours Vitton',
-          city: 'Lyon',
-          postalCode: '69006',
-        },
-        {
-          id: 'cust_ines_benali',
-          accountNumber: 'NVL-FR-7741-2088',
-          firstName: 'Inès',
-          lastName: 'Benali',
-          email: 'ines.benali@nickel.fr',
-          phone: '+33 6 19 85 62 30',
-          iban: 'FR76 1759 0001 7741 2088 3319 804',
-          balanceCents: 319040,
-          status: 'ACTIVE' as AccountStatus,
-          cardTier: 'CHROME' as CardTier,
-          cardLast4: '2051',
-          cardExpiry: '04/30',
-          addressLine: '84 Rue Paradis',
-          city: 'Marseille',
-          postalCode: '13006',
-        },
-        {
-          id: 'cust_thomas_lefevre',
-          accountNumber: 'NVL-FR-5502-8810',
-          firstName: 'Thomas',
-          lastName: 'Lefèvre',
-          email: 'thomas.lefevre@nickel.fr',
-          phone: '+33 7 60 11 29 54',
-          iban: 'FR76 1759 0001 5502 8810 9024 117',
-          balanceCents: 9410,
-          status: 'SUSPENDED' as AccountStatus,
-          cardTier: 'MY_NIVELLE' as CardTier,
-          cardLast4: '6382',
-          cardExpiry: '07/27',
-          addressLine: '5 Place Sainte-Catherine',
-          city: 'Bordeaux',
-          postalCode: '33000',
-        },
-        {
-          id: 'cust_chloe_garnier',
-          accountNumber: 'NVL-FR-6409-1275',
-          firstName: 'Chloé',
-          lastName: 'Garnier',
-          email: 'chloe.garnier@nickel.fr',
-          phone: '+33 6 51 94 17 83',
-          iban: 'FR76 1759 0001 6409 1275 4490 632',
-          balanceCents: 147890,
-          status: 'ACTIVE' as AccountStatus,
-          cardTier: 'CLASSIC' as CardTier,
-          cardLast4: '9043',
-          cardExpiry: '02/29',
-          addressLine: '19 Rue Alsace-Lorraine',
-          city: 'Toulouse',
-          postalCode: '31000',
-        },
-      ];
-
-      starters.forEach((c) => {
-        batch.set(doc(db, 'customers', c.id), {
-          ownerUid: '',
-          accountNumber: c.accountNumber,
-          firstName: c.firstName,
-          lastName: c.lastName,
-          email: c.email,
-          phone: c.phone,
-          iban: c.iban,
-          bic: 'NVLLFRPPXXX',
-          balanceCents: c.balanceCents,
-          currency: 'EUR',
-          status: c.status,
-          cardTier: c.cardTier,
-          cardLast4: c.cardLast4,
-          cardExpiry: c.cardExpiry,
-          cardCvv: String(Math.floor(100 + Math.random() * 900)),
-          cardFrozen: c.status !== 'ACTIVE',
-          contactlessEnabled: true,
-          onlinePaymentsEnabled: true,
-          monthlyLimitCents: 250000,
-          addressLine: c.addressLine,
-          city: c.city,
-          postalCode: c.postalCode,
-          isActive: c.status === 'ACTIVE',
-          lastTxId: '',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+    for (const cid of LEGACY_STARTER_CUSTOMER_IDS) {
+      const snap = await getDoc(doc(db, 'customers', cid));
+      if (snap.exists()) {
+        batch.delete(snap.ref);
+        count++;
+      }
+      const relatedTxSnap = await getDocs(query(collection(db, 'transactions'), where('customerId', '==', cid)));
+      relatedTxSnap.docs.forEach((d) => {
+        batch.delete(d.ref);
       });
-
-      const starterTxs = [
-        { id: 'tx_1001', code: 'TX-2026-1001', cust: starters[0], type: 'DEPOSIT', cat: 'Salary & Income', amt: 245000, desc: 'Monthly Payroll SEPA Credit', party: 'Studio Valmy SAS', status: 'APPROVED' },
-        { id: 'tx_1002', code: 'TX-2026-1002', cust: starters[0], type: 'CARD_PAYMENT', cat: 'Groceries', amt: 6840, desc: 'Carrefour City Paris 9e', party: 'Carrefour City', status: 'APPROVED' },
-        { id: 'tx_1006', code: 'TX-2026-1006', cust: starters[0], type: 'SEPA_TRANSFER', cat: 'Rent & Housing', amt: 65000, desc: 'Studio Rent Share', party: 'Atelier Nord Immobilier', status: 'PENDING' },
-        { id: 'tx_1007', code: 'TX-2026-1007', cust: starters[1], type: 'DEPOSIT', cat: 'Cash Point Deposit', amt: 40000, desc: 'Partner Tabac Deposit Lyon 6e', party: 'Presse & Tabac Brotteaux', status: 'APPROVED' },
-        { id: 'tx_1009', code: 'TX-2026-1009', cust: starters[1], type: 'WITHDRAWAL', cat: 'ATM & Cash', amt: 8000, desc: 'Partner Cash Withdrawal', party: 'Tabac Bellecour #108', status: 'PENDING' },
-        { id: 'tx_1010', code: 'TX-2026-1010', cust: starters[2], type: 'DEPOSIT', cat: 'Salary & Income', amt: 310000, desc: 'Freelance Design Retainer', party: 'Maison Soleil SARL', status: 'APPROVED' },
-        { id: 'tx_1012', code: 'TX-2026-1012', cust: starters[2], type: 'SEPA_TRANSFER', cat: 'Family & Transfers', amt: 92000, desc: 'Contractor Payout', party: 'Kamel Benali', status: 'PENDING' },
-        { id: 'tx_1013', code: 'TX-2026-1013', cust: starters[3], type: 'CARD_PAYMENT', cat: 'Travel', amt: 28400, desc: 'International Airline Hold', party: 'Air France', status: 'REJECTED' },
-        { id: 'tx_1014', code: 'TX-2026-1014', cust: starters[4], type: 'DEPOSIT', cat: 'Cash Point Deposit', amt: 75000, desc: 'Partner Point Cash Deposit Toulouse', party: 'Tabac Capitole #219', status: 'APPROVED' },
-        { id: 'tx_1016', code: 'TX-2026-1016', cust: starters[4], type: 'SEPA_TRANSFER', cat: 'Utilities', amt: 31000, desc: 'Annual Insurance Transfer', party: 'Assurance Sud', status: 'PENDING' },
-      ];
-
-      starterTxs.forEach((t) => {
-        batch.set(doc(db, 'transactions', t.id), {
-          txCode: t.code,
-          customerId: t.cust.id,
-          ownerUid: '',
-          customerEmail: t.cust.email,
-          accountNumber: t.cust.accountNumber,
-          customerName: `${t.cust.firstName} ${t.cust.lastName}`,
-          type: t.type,
-          category: t.cat,
-          amountCents: t.amt,
-          currency: 'EUR',
-          description: t.desc,
-          merchantOrCounterparty: t.party,
-          status: t.status,
-          reviewedByUid: '',
-          reviewedByName: '',
-          reviewNote: '',
-          recipientCustomerId: '',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      });
-
-      const logId = generateSafeId('audit');
-      batch.set(doc(db, 'auditLogs', logId), {
-        adminUid: admin.uid,
-        adminEmail: admin.email,
-        adminName: `${admin.firstName} ${admin.lastName}`,
-        adminRole: admin.role,
-        action: 'LEDGER_INITIALIZED',
-        targetType: 'DATABASE',
-        targetId: 'nickel-firestore',
-        previousValue: '',
-        newValue: 'Initial customer accounts provisioned in Firestore',
-        result: 'SUCCESS',
-        createdAt: serverTimestamp(),
+      const relatedNotifSnap = await getDocs(query(collection(db, 'notifications'), where('customerId', '==', cid)));
+      relatedNotifSnap.docs.forEach((d) => {
+        batch.delete(d.ref);
       });
     }
 
-    batch.set(seedRef, {
-      seeded: true,
-      seededAt: serverTimestamp(),
+    for (const tid of LEGACY_STARTER_TX_IDS) {
+      const txSnap = await getDoc(doc(db, 'transactions', tid));
+      if (txSnap.exists()) {
+        batch.delete(txSnap.ref);
+      }
+    }
+
+    const logId = generateSafeId('audit');
+    batch.set(doc(db, 'auditLogs', logId), {
+      adminUid: admin.uid,
+      adminEmail: admin.email,
+      adminName: `${admin.firstName} ${admin.lastName}`.slice(0, 120),
+      adminRole: admin.role,
+      action: 'LEGACY_SAMPLE_DATA_CLEARED',
+      targetType: 'DATABASE',
+      targetId: 'starter-records',
+      previousValue: `${count} sample customer(s)`,
+      newValue: 'All legacy starter demo records removed',
+      result: 'SUCCESS',
+      createdAt: serverTimestamp(),
     });
 
-      await batch.commit();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'system/seedState');
-    }
-  })().finally(() => {
-    seedInFlight = null;
-  });
-
-  return seedInFlight;
+    await batch.commit();
+    return count;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, 'customers');
+  }
 }
 
 // ---------------- ADMIN REAL-TIME SUBSCRIPTIONS ----------------
@@ -856,7 +797,7 @@ export function subscribeAllTransactions(onData: (rows: BankTransaction[]) => vo
     (snap) => {
       const list = snap.docs
         .map((d) => mapTxDoc(d.id, d.data()))
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        .sort(sortTransactionsDesc);
       onData(list);
     },
     (err) => {
@@ -928,9 +869,9 @@ export async function adminCreateCustomer(
   const lastName = input.lastName.trim().slice(0, 60);
   const email = input.email.trim().toLowerCase().slice(0, 200);
   const phone = input.phone.trim().slice(0, 30);
-  const addressLine = (input.addressLine.trim() || '18 Rue de Rivoli').slice(0, 140);
-  const city = (input.city.trim() || 'Paris').slice(0, 80);
-  const postalCode = (input.postalCode.trim() || '75004').slice(0, 20);
+  const addressLine = input.addressLine.trim().slice(0, 140);
+  const city = input.city.trim().slice(0, 80);
+  const postalCode = input.postalCode.trim().slice(0, 20);
   const balanceCents = Math.round(Number(input.balanceEuros || 0) * 100);
 
   if (firstName.length < 1 || lastName.length < 1 || !email.includes('@')) {
@@ -987,7 +928,7 @@ export async function adminCreateCustomer(
         ownerUid: '',
         customerEmail: email,
         accountNumber,
-        customerName: `${firstName} ${lastName}`,
+        customerName: `${firstName} ${lastName}`.slice(0, 130),
         type: 'DEPOSIT',
         category: 'Opening Balance',
         amountCents: balanceCents,
@@ -996,7 +937,7 @@ export async function adminCreateCustomer(
         merchantOrCounterparty: 'Nickel Operations',
         status: 'APPROVED',
         reviewedByUid: admin.uid,
-        reviewedByName: `${admin.firstName} ${admin.lastName}`,
+        reviewedByName: `${admin.firstName} ${admin.lastName}`.slice(0, 120),
         reviewNote: 'Opening balance set by admin',
         recipientCustomerId: '',
         createdAt: serverTimestamp(),
@@ -1008,13 +949,13 @@ export async function adminCreateCustomer(
     batch.set(doc(db, 'auditLogs', logId), {
       adminUid: admin.uid,
       adminEmail: admin.email,
-      adminName: `${admin.firstName} ${admin.lastName}`,
+      adminName: `${admin.firstName} ${admin.lastName}`.slice(0, 120),
       adminRole: admin.role,
       action: 'CUSTOMER_CREATED',
       targetType: 'CUSTOMER_ACCOUNT',
       targetId: accountNumber,
       previousValue: '',
-      newValue: `${firstName} ${lastName} (${email}) · ${(balanceCents / 100).toFixed(2)} EUR`,
+      newValue: `${firstName} ${lastName} (${email}) · ${(balanceCents / 100).toFixed(2)} EUR`.slice(0, 300),
       result: 'SUCCESS',
       createdAt: serverTimestamp(),
     });
@@ -1389,6 +1330,273 @@ export async function adminProcessTransactionAction(
     await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `transactions/${tx.id}`);
+  }
+}
+
+export async function adminEditTransaction(
+  admin: AdminRecord,
+  tx: BankTransaction,
+  customer: CustomerAccount | undefined,
+  updates: {
+    type: TransactionType;
+    category: string;
+    amountEuros: number;
+    description: string;
+    merchantOrCounterparty: string;
+    status: TransactionStatus;
+    transactionDate: string;
+    reviewNote: string;
+    syncCustomerBalance: boolean;
+  }
+): Promise<void> {
+  const amountCents = Math.round(Number(updates.amountEuros) * 100);
+  if (!Number.isFinite(amountCents) || amountCents <= 0 || amountCents > 1000000000) {
+    throw new Error('Amount must be between 0.01 € and 10,000,000.00 €.');
+  }
+
+  const category = updates.category.trim().slice(0, 60);
+  const description = updates.description.trim().slice(0, 200);
+  const merchantOrCounterparty = updates.merchantOrCounterparty.trim().slice(0, 120);
+  const reviewNote = updates.reviewNote.trim().slice(0, 240);
+  const cleanDate = updates.transactionDate.trim().slice(0, 32);
+
+  if (category.length < 1 || description.length < 1 || merchantOrCounterparty.length < 1) {
+    throw new Error('Counterparty, category, and description are required.');
+  }
+  if (cleanDate.length < 4 || !/^[0-9T:\-.Z ]+$/.test(cleanDate)) {
+    throw new Error('Please enter a valid transaction date (YYYY-MM-DD).');
+  }
+
+  let nextBalanceCents: number | null = null;
+  if (updates.syncCustomerBalance && customer) {
+    const oldImpact = getTransactionSignedImpactCents(
+      tx.type,
+      tx.amountCents,
+      tx.status,
+      tx.description
+    );
+    const newImpact = getTransactionSignedImpactCents(
+      updates.type,
+      amountCents,
+      updates.status,
+      description
+    );
+    if (oldImpact !== null && newImpact !== null) {
+      const deltaCents = newImpact - oldImpact;
+      if (deltaCents !== 0) {
+        const candidate = customer.balanceCents + deltaCents;
+        if (candidate < 0 || candidate > 1000000000) {
+          throw new Error(
+            'Resulting customer balance must remain between 0.00 € and 10,000,000.00 €.'
+          );
+        }
+        nextBalanceCents = candidate;
+      }
+    }
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'transactions', tx.id), {
+      type: updates.type,
+      category,
+      amountCents,
+      description,
+      merchantOrCounterparty,
+      status: updates.status,
+      reviewedByUid: admin.uid.slice(0, 128),
+      reviewedByName: `${admin.firstName} ${admin.lastName}`.slice(0, 120),
+      reviewNote,
+      transactionDate: cleanDate,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (customer && nextBalanceCents !== null) {
+      batch.update(doc(db, 'customers', customer.id), {
+        balanceCents: nextBalanceCents,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const logId = generateSafeId('audit');
+    batch.set(doc(db, 'auditLogs', logId), {
+      adminUid: admin.uid,
+      adminEmail: admin.email,
+      adminName: `${admin.firstName} ${admin.lastName}`.slice(0, 120),
+      adminRole: admin.role,
+      action: 'TRANSACTION_EDITED',
+      targetType: 'TRANSACTION',
+      targetId: tx.txCode,
+      previousValue: `${tx.type} · ${(tx.amountCents / 100).toFixed(2)} EUR · ${tx.status} · ${(tx.transactionDate || tx.createdAt).slice(0, 10)} · ${tx.merchantOrCounterparty}`.slice(0, 300),
+      newValue: `${updates.type} · ${(amountCents / 100).toFixed(2)} EUR · ${updates.status} · ${cleanDate} · ${merchantOrCounterparty}`.slice(0, 300),
+      result: 'SUCCESS',
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `transactions/${tx.id}`);
+  }
+}
+
+export async function adminCreateTransaction(
+  admin: AdminRecord,
+  customer: CustomerAccount,
+  input: {
+    type: 'DEPOSIT' | 'WITHDRAWAL' | 'CARD_PAYMENT' | 'SEPA_TRANSFER';
+    category: string;
+    amountEuros: number;
+    description: string;
+    merchantOrCounterparty: string;
+    status: TransactionStatus;
+    transactionDate: string;
+    reviewNote: string;
+    syncCustomerBalance: boolean;
+  }
+): Promise<string> {
+  const amountCents = Math.round(Number(input.amountEuros) * 100);
+  if (!Number.isFinite(amountCents) || amountCents <= 0 || amountCents > 1000000000) {
+    throw new Error('Amount must be between 0.01 € and 10,000,000.00 €.');
+  }
+
+  const category = (input.category.trim() || 'General').slice(0, 60);
+  const description = input.description.trim().slice(0, 200);
+  const merchantOrCounterparty = input.merchantOrCounterparty.trim().slice(0, 120);
+  const reviewNote = input.reviewNote.trim().slice(0, 240);
+  const cleanDate = input.transactionDate.trim().slice(0, 32);
+
+  if (description.length < 1 || merchantOrCounterparty.length < 1) {
+    throw new Error('Counterparty and description are required.');
+  }
+  if (cleanDate.length < 4 || !/^[0-9T:\-.Z ]+$/.test(cleanDate)) {
+    throw new Error('Please enter a valid transaction date (YYYY-MM-DD).');
+  }
+
+  let nextBalanceCents: number | null = null;
+  if (input.syncCustomerBalance && input.status === 'APPROVED') {
+    const impact = getTransactionSignedImpactCents(input.type, amountCents, input.status, description);
+    if (impact !== null && impact !== 0) {
+      const candidate = customer.balanceCents + impact;
+      if (candidate < 0 || candidate > 1000000000) {
+        throw new Error(
+          'Resulting customer balance must remain between 0.00 € and 10,000,000.00 €.'
+        );
+      }
+      nextBalanceCents = candidate;
+    }
+  }
+
+  const txId = generateSafeId('tx');
+  const txCode = `TX-2026-${Math.floor(100000 + Math.random() * 899999)}`;
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'transactions', txId), {
+      txCode,
+      customerId: customer.id,
+      ownerUid: customer.ownerUid,
+      customerEmail: customer.email.toLowerCase(),
+      accountNumber: customer.accountNumber,
+      customerName: `${customer.firstName} ${customer.lastName}`.slice(0, 130),
+      type: input.type,
+      category,
+      amountCents,
+      currency: 'EUR',
+      description,
+      merchantOrCounterparty,
+      status: input.status,
+      reviewedByUid: admin.uid.slice(0, 128),
+      reviewedByName: `${admin.firstName} ${admin.lastName}`.slice(0, 120),
+      reviewNote,
+      recipientCustomerId: '',
+      transactionDate: cleanDate,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (nextBalanceCents !== null) {
+      batch.update(doc(db, 'customers', customer.id), {
+        balanceCents: nextBalanceCents,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const logId = generateSafeId('audit');
+    batch.set(doc(db, 'auditLogs', logId), {
+      adminUid: admin.uid,
+      adminEmail: admin.email,
+      adminName: `${admin.firstName} ${admin.lastName}`.slice(0, 120),
+      adminRole: admin.role,
+      action: 'TRANSACTION_CREATED_ADMIN',
+      targetType: 'TRANSACTION',
+      targetId: txCode,
+      previousValue: customer.accountNumber,
+      newValue: `${input.type} · ${(amountCents / 100).toFixed(2)} EUR · ${input.status} · ${cleanDate} · ${merchantOrCounterparty}`.slice(0, 300),
+      result: 'SUCCESS',
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+    return txCode;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `transactions/${txId}`);
+  }
+}
+
+export async function adminDeleteTransaction(
+  admin: AdminRecord,
+  tx: BankTransaction,
+  customer: CustomerAccount | undefined,
+  reverseCustomerBalance: boolean
+): Promise<void> {
+  let nextBalanceCents: number | null = null;
+  if (reverseCustomerBalance && customer) {
+    const impact = getTransactionSignedImpactCents(
+      tx.type,
+      tx.amountCents,
+      tx.status,
+      tx.description
+    );
+    if (impact !== null && impact !== 0) {
+      const candidate = customer.balanceCents - impact;
+      if (candidate < 0 || candidate > 1000000000) {
+        throw new Error(
+          'Cannot reverse balance for this transaction because resulting balance would be out of range.'
+        );
+      }
+      nextBalanceCents = candidate;
+    }
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'transactions', tx.id));
+
+    if (customer && nextBalanceCents !== null) {
+      batch.update(doc(db, 'customers', customer.id), {
+        balanceCents: nextBalanceCents,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const logId = generateSafeId('audit');
+    batch.set(doc(db, 'auditLogs', logId), {
+      adminUid: admin.uid,
+      adminEmail: admin.email,
+      adminName: `${admin.firstName} ${admin.lastName}`.slice(0, 120),
+      adminRole: admin.role,
+      action: 'TRANSACTION_DELETED',
+      targetType: 'TRANSACTION',
+      targetId: tx.txCode,
+      previousValue: `${tx.customerName} · ${tx.type} · ${(tx.amountCents / 100).toFixed(2)} EUR · ${tx.status}`.slice(0, 300),
+      newValue: nextBalanceCents !== null ? `DELETED (Balance updated to ${(nextBalanceCents / 100).toFixed(2)} EUR)`.slice(0, 300) : 'DELETED',
+      result: 'SUCCESS',
+      createdAt: serverTimestamp(),
+    });
+
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `transactions/${tx.id}`);
   }
 }
 

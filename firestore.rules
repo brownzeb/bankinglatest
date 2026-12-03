@@ -186,7 +186,8 @@ service cloud.firestore {
           'txCode', 'customerId', 'ownerUid', 'customerEmail', 'accountNumber',
           'customerName', 'type', 'category', 'amountCents', 'currency',
           'description', 'merchantOrCounterparty', 'status', 'reviewedByUid',
-          'reviewedByName', 'reviewNote', 'recipientCustomerId', 'createdAt', 'updatedAt'
+          'reviewedByName', 'reviewNote', 'recipientCustomerId', 'transactionDate',
+          'createdAt', 'updatedAt'
         ])
         && data.txCode is string && data.txCode.size() >= 3 && data.txCode.size() <= 40
         && data.customerId is string && isValidId(data.customerId)
@@ -196,7 +197,7 @@ service cloud.firestore {
         && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 130
         && data.type in ['DEPOSIT', 'WITHDRAWAL', 'CARD_PAYMENT', 'SEPA_TRANSFER', 'BALANCE_ADJUSTMENT', 'DEMO_ADJUSTMENT']
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
-        && data.amountCents is int && data.amountCents > 0 && data.amountCents <= 100000000
+        && data.amountCents is int && data.amountCents > 0 && data.amountCents <= 1000000000
         && data.currency == 'EUR'
         && data.description is string && data.description.size() >= 1 && data.description.size() <= 200
         && data.merchantOrCounterparty is string && data.merchantOrCounterparty.size() >= 1 && data.merchantOrCounterparty.size() <= 120
@@ -204,7 +205,8 @@ service cloud.firestore {
         && data.reviewedByUid is string && data.reviewedByUid.size() <= 128
         && data.reviewedByName is string && data.reviewedByName.size() <= 120
         && data.reviewNote is string && data.reviewNote.size() <= 240
-        && data.recipientCustomerId is string && data.recipientCustomerId.size() <= 128;
+        && data.recipientCustomerId is string && data.recipientCustomerId.size() <= 128
+        && (!('transactionDate' in data) || (data.transactionDate is string && data.transactionDate.size() >= 4 && data.transactionDate.size() <= 32 && data.transactionDate.matches('^[0-9T:\\-.Z ]+$')));
     }
 
     function isValidTransactionCreate(data) {
@@ -349,7 +351,7 @@ service cloud.firestore {
         ])) ||
         (existing().ownerUid == '' && existing().email == request.auth.token.email && incoming().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt'])) ||
         (existing().ownerUid == request.auth.uid && existing().status == 'ACTIVE' && incoming().ownerUid == existing().ownerUid && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['phone', 'addressLine', 'city', 'postalCode', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['firstName', 'lastName', 'phone', 'addressLine', 'city', 'postalCode', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['cardFrozen', 'contactlessEnabled', 'onlinePaymentsEnabled', 'cardTier', 'monthlyLimitCents', 'updatedAt']) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['balanceCents', 'lastTxId', 'updatedAt']) && isValidAtomicCustomerBalanceUpdate(customerId))
         ))
@@ -386,8 +388,10 @@ service cloud.firestore {
         )
       );
       allow update: if isAdmin() && isValidId(txId) && isValidTransactionUpdate(incoming()) &&
-        existing().status in ['PENDING', 'APPROVED'] &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedByUid', 'reviewedByName', 'reviewNote', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'type', 'category', 'amountCents', 'description', 'merchantOrCounterparty',
+          'status', 'reviewedByUid', 'reviewedByName', 'reviewNote', 'transactionDate', 'updatedAt'
+        ]);
       allow delete: if isAdmin() && isValidId(txId);
     }
 

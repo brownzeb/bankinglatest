@@ -115,6 +115,24 @@ export async function signInWithGoogleAndSync() {
   return user;
 }
 
+export async function loadFirebasePreferences(
+  uid: string
+): Promise<{ balanceHidden: boolean; theme: 'light' | 'dark' } | null> {
+  if (!uid) return null;
+  const path = `demoProfiles/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'demoProfiles', uid));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      balanceHidden: Boolean(data.balanceHidden),
+      theme: data.theme === 'dark' ? 'dark' : 'light',
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
 export async function syncFirebasePreferences(balanceHidden: boolean, theme: 'light' | 'dark') {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return;
