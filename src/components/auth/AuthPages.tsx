@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
@@ -29,6 +31,7 @@ import {
   isPrimaryAdminClaimed,
   resolveAdminRecord,
 } from '../../lib/firestoreService';
+import firebaseConfig from '../../../firebase-applet-config.json';
 
 export function CustomerLoginPage() {
   const {
@@ -685,8 +688,35 @@ export function AdminLoginPage() {
     }
   };
 
+  const handleGoogleCreatePrimaryAdmin = async () => {
+    setError('');
+    setInfoMsg('');
+    setLoading(true);
+    try {
+      const user = await signInWithGoogleAndSync();
+      let adm = await resolveAdminRecord(user);
+      if (!adm) {
+        adm = await claimPrimaryAdminAccount(
+          user,
+          firstName.trim() || lastName.trim()
+            ? { firstName: firstName.trim(), lastName: lastName.trim() }
+            : undefined
+        );
+      }
+      setAdminRecord(adm);
+      pushToast('success', `Primary Admin activated (${adm.email}).`);
+      navigate('/admin');
+    } catch (err: any) {
+      setError(err.message || 'Unable to create Primary Admin with Google.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const isUnverifiedSession = Boolean(authReady && firebaseUser && !firebaseUser.emailVerified);
   const isActiveAdminSession = Boolean(authReady && firebaseUser && firebaseUser.emailVerified && adminRecord);
+  const firebaseProvidersUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
+  const isEmailPasswordDisabledError = error.includes('Email & Password sign-in is not yet enabled');
 
   return (
     <div className="min-h-screen bg-[#0D0F13] text-white flex flex-col justify-center px-6 py-12">
@@ -714,8 +744,50 @@ export function AdminLoginPage() {
           </div>
 
           {error && (
-            <div className="rounded-lg bg-red-950/60 border border-red-900 px-3.5 py-2.5 text-xs text-red-300 leading-relaxed">
-              {error}
+            <div className="rounded-lg bg-red-950/60 border border-red-900 px-3.5 py-3 text-xs text-red-200 leading-relaxed space-y-2.5">
+              <div>{error}</div>
+              {isEmailPasswordDisabledError && (
+                <div className="pt-2 border-t border-red-900/60 space-y-2 text-[11px] text-neutral-300">
+                  <div>
+                    Only the Firebase project owner can enable Email/Password inside Firebase Console (app code cannot override it). You can either:
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <a
+                      href={firebaseProvidersUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#FFE000] text-neutral-950 font-semibold hover:bg-[#efd200]"
+                    >
+                      <span>Open Firebase Sign-in Providers</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(firebaseProvidersUrl).then(() => {
+                          pushToast('info', 'Firebase Console URL copied.');
+                        }).catch(() => {});
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-neutral-700 bg-neutral-900 text-neutral-200 hover:bg-neutral-800"
+                    >
+                      <Copy className="h-3 w-3" />
+                      <span>Copy URL</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={
+                        mode === 'create_primary'
+                          ? handleGoogleCreatePrimaryAdmin
+                          : handleGoogleAdminLogin
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-neutral-700 bg-neutral-900 text-[#FFE000] font-semibold hover:bg-neutral-800"
+                    >
+                      <span>Use Google Sign-In Now</span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1123,6 +1195,26 @@ export function AdminLoginPage() {
                     <ShieldPlus className="h-4 w-4" />
                     <span>{loading ? 'Creating Primary Admin...' : 'Create Primary Admin'}</span>
                   </button>
+
+                  {!(firebaseUser && firebaseUser.emailVerified && adminRecord?.role === 'SUPER_ADMIN') && (
+                    <>
+                      <div className="relative flex items-center py-0.5">
+                        <div className="flex-grow border-t border-neutral-800" />
+                        <span className="shrink mx-3 text-[11px] uppercase tracking-wider text-neutral-500">
+                          or
+                        </span>
+                        <div className="flex-grow border-t border-neutral-800" />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={loading || !authReady}
+                        onClick={handleGoogleCreatePrimaryAdmin}
+                        className="w-full py-2.5 rounded-xl border border-neutral-700 bg-neutral-900 text-white font-semibold text-xs hover:bg-neutral-800 transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+                      >
+                        <span>Create Primary Admin with Google</span>
+                      </button>
+                    </>
+                  )}
                 </form>
               )}
             </>
