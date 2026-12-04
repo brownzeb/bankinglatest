@@ -5,6 +5,7 @@ import {
   Bell,
   Copy,
   CreditCard,
+  ExternalLink,
   Eye,
   EyeOff,
   HelpCircle,
@@ -13,6 +14,7 @@ import {
   ListOrdered,
   LogOut,
   Menu,
+  MessageCircle,
   Moon,
   PieChart,
   Plus,
@@ -23,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { WHATSAPP_SUPPORT_DISPLAY, getWhatsAppSupportUrl } from '../../lib/supportConfig';
 import { BankTransaction, CustomerAccount, CustomerNotification } from '../../types/banking';
 import { formatEuros } from '../ui/ConfirmDialog';
 import {
@@ -374,6 +377,15 @@ export function CustomerDashboard() {
         </div>
 
         <div className="p-4 border-t border-stone-200 dark:border-neutral-800 space-y-2">
+          <a
+            href={getWhatsAppSupportUrl(account?.accountNumber)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="w-full flex items-center gap-3 px-3.5 py-2 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:bg-stone-100 dark:hover:bg-neutral-800"
+          >
+            <MessageCircle className="h-4 w-4 text-[#25D366] shrink-0" />
+            <span className="truncate">WhatsApp Care</span>
+          </a>
           <button
             type="button"
             onClick={() => navigate('/')}
@@ -1026,7 +1038,32 @@ export function CustomerDashboard() {
               {/* HELP */}
               {activeTab === 'help' && (
                 <div className="space-y-6 max-w-2xl">
-                  <h1 className="font-display text-2xl font-bold">Customer Help & Support</h1>
+                  <h1 className="font-display text-2xl font-bold">Customer Help &amp; Support</h1>
+
+                  <div className="rounded-2xl bg-white dark:bg-neutral-900 border border-stone-200 dark:border-neutral-800 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 font-display font-bold text-base">
+                        <MessageCircle className="h-4 w-4 text-[#25D366]" />
+                        <span>WhatsApp Bank Support</span>
+                      </div>
+                      <p className="text-sm text-neutral-600 dark:text-neutral-400">
+                        Direct WhatsApp customer care line:{' '}
+                        <span className="font-mono font-semibold text-neutral-900 dark:text-white">
+                          {WHATSAPP_SUPPORT_DISPLAY}
+                        </span>
+                      </p>
+                    </div>
+                    <a
+                      href={getWhatsAppSupportUrl(account.accountNumber)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1fb858] text-neutral-950 font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <span>Chat on WhatsApp</span>
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  </div>
+
                   <div className="rounded-2xl bg-white dark:bg-neutral-900 border border-stone-200 dark:border-neutral-800 p-6 space-y-4">
                     <p className="text-sm text-neutral-600 dark:text-neutral-400">
                       Need help with a transfer, card control, or pending compliance review? Send a message to Nickel Support.

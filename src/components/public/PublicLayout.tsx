@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { ChevronDown, Menu, Moon, Sun, X } from 'lucide-react';
+import { ChevronDown, Menu, MessageCircle, Moon, Sun, X } from 'lucide-react';
 import { AppRoute, useApp } from '../../context/AppContext';
+import { WHATSAPP_SUPPORT_DISPLAY, getWhatsAppSupportUrl } from '../../lib/supportConfig';
 
 export function PublicLayout({ children }: { children: React.ReactNode }) {
   const { route, navigate, theme, toggleTheme } = useApp();
@@ -140,7 +141,9 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
                       className="w-full text-left px-3 py-2.5 rounded-lg hover:bg-white/10 transition-colors"
                     >
                       <div className="text-sm font-bold text-white">Contact Support</div>
-                      <div className="text-xs text-neutral-400">Questions &amp; client assistance</div>
+                      <div className="text-xs text-neutral-400">
+                        WhatsApp Care ({WHATSAPP_SUPPORT_DISPLAY}) &amp; inquiries
+                      </div>
                     </button>
                   </div>
                 </div>
@@ -277,6 +280,17 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
                   </button>
                 </li>
                 <li>
+                  <a
+                    href={getWhatsAppSupportUrl()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 hover:text-[#FFE000] transition-colors"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5 text-[#25D366]" />
+                    <span>WhatsApp Care ({WHATSAPP_SUPPORT_DISPLAY})</span>
+                  </a>
+                </li>
+                <li>
                   <button type="button" onClick={() => handleNav('/cards')} className="hover:text-[#FFE000] transition-colors">
                     Compare Card Plans
                   </button>
@@ -321,6 +335,17 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
           </div>
         </div>
       </footer>
+
+      <a
+        href={getWhatsAppSupportUrl()}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={`WhatsApp Customer Care ${WHATSAPP_SUPPORT_DISPLAY}`}
+        className="fixed bottom-5 right-5 z-40 inline-flex items-center justify-center gap-2 h-11 w-11 sm:w-auto sm:px-4 rounded-xl bg-[#25D366] hover:bg-[#1fb858] text-neutral-950 font-semibold text-xs shadow-lg shadow-black/25 transition-colors whitespace-nowrap"
+      >
+        <MessageCircle className="h-4 w-4 shrink-0" />
+        <span className="hidden sm:inline">WhatsApp Customer Care</span>
+      </a>
     </div>
   );
 }

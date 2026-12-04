@@ -12,6 +12,7 @@ import {
   Lock,
   Mail,
   MapPin,
+  MessageCircle,
   Search,
   ShieldCheck,
   Smartphone,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { submitSupportInquiry } from '../../lib/firestoreService';
+import { WHATSAPP_SUPPORT_DISPLAY, getWhatsAppSupportUrl } from '../../lib/supportConfig';
 
 const CARDS_IMG = '/src/assets/images/card_metal_showcase_1796129106517.jpg';
 const TABAC_IMG = '/src/assets/images/point_of_sale_tabac_1796129105983.jpg';
@@ -1254,6 +1256,28 @@ export function HelpPage() {
           </div>
         )}
       </div>
+
+      <div className="rounded-2xl border border-stone-200 dark:border-neutral-800 bg-stone-50 dark:bg-neutral-900 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <h2 className="font-display text-lg font-bold">Need direct bank support?</h2>
+          <p className="text-sm text-neutral-600 dark:text-neutral-400">
+            Chat with Nickel WhatsApp Customer Care at{' '}
+            <span className="font-mono font-semibold text-neutral-900 dark:text-white">
+              {WHATSAPP_SUPPORT_DISPLAY}
+            </span>
+            .
+          </p>
+        </div>
+        <a
+          href={getWhatsAppSupportUrl()}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1fb858] text-neutral-950 font-bold text-sm transition-colors whitespace-nowrap shrink-0"
+        >
+          <MessageCircle className="h-4 w-4" />
+          <span>Chat on WhatsApp</span>
+        </a>
+      </div>
     </div>
   );
 }
@@ -1297,6 +1321,27 @@ export function ContactPage() {
           Have a question about opening an account, your FR76 IBAN, or card controls? Send our team a message below.
         </p>
         <div className="space-y-4 pt-4 border-t border-stone-200 dark:border-neutral-800 text-sm">
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-stone-200 dark:border-neutral-800 bg-stone-50 dark:bg-neutral-900 p-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <MessageCircle className="h-5 w-5 text-[#25D366] shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                  WhatsApp Customer Care
+                </div>
+                <div className="font-mono font-semibold text-neutral-900 dark:text-white">
+                  {WHATSAPP_SUPPORT_DISPLAY}
+                </div>
+              </div>
+            </div>
+            <a
+              href={getWhatsAppSupportUrl()}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3.5 py-2 rounded-lg bg-[#25D366] hover:bg-[#1fb858] text-neutral-950 font-semibold text-xs transition-colors whitespace-nowrap shrink-0"
+            >
+              Chat on WhatsApp
+            </a>
+          </div>
           <div className="flex items-center gap-3">
             <Mail className="h-4 w-4 text-neutral-500" />
             <span>support@nickel.fr</span>
