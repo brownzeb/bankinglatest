@@ -5,8 +5,6 @@ import {
   CheckCircle2,
   Clock,
   Download,
-  Eye,
-  EyeOff,
   FileText,
   LayoutDashboard,
   LogOut,
@@ -17,14 +15,12 @@ import {
   Settings,
   ShieldCheck,
   Trash2,
-  UserCog,
   Users,
   Wallet,
   X,
   XCircle,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { createSecondaryAdminAuthAccount } from '../../lib/firebase';
 import {
   LEGACY_STARTER_CUSTOMER_IDS,
   LEGACY_STARTER_TX_IDS,
@@ -38,8 +34,10 @@ import {
   adminEditTransaction,
   adminProcessTransactionAction,
   adminUpdateCustomerStatus,
-  adminUpsertAdminRecord,
+  adminLockSinglePrimaryAdmin,
+  formatTxDateDisplay,
   getTransactionSignedImpactCents,
+  isPrimaryAdminClaimed,
   resolveAdminRecord,
   subscribeAllAdmins,
   subscribeAllAuditLogs,
@@ -70,7 +68,6 @@ type AdminTab =
   | 'transactions'
   | 'approvals'
   | 'reports'
-  | 'admins'
   | 'audit'
   | 'settings';
 
@@ -138,6 +135,10 @@ export function AdminDashboard() {
     balanceEuros: '0.00',
     status: 'ACTIVE' as AccountStatus,
     cardTier: 'CLASSIC' as CardTier,
+    monthlyLimitEuros: '2500',
+    cardFrozen: false,
+    contactlessEnabled: true,
+    onlinePaymentsEnabled: true,
     addressLine: '',
     city: '',
     postalCode: '',
@@ -163,6 +164,7 @@ export function AdminDashboard() {
     description: '',
     status: 'APPROVED' as TransactionStatus,
     transactionDate: new Date().toISOString().slice(0, 10),
+    transactionTime: '12:00',
     reviewNote: '',
     syncCustomerBalance: true,
   });
@@ -180,6 +182,7 @@ export function AdminDashboard() {
     description: '',
     status: 'APPROVED' as TransactionStatus,
     transactionDate: new Date().toISOString().slice(0, 10),
+    transactionTime: new Date().toTimeString().slice(0, 5),
     reviewNote: '',
     syncCustomerBalance: true,
   });
@@ -189,29 +192,9 @@ export function AdminDashboard() {
   const [deletingTx, setDeletingTx] = useState(false);
   const [reverseBalanceOnDelete, setReverseBalanceOnDelete] = useState(true);
 
-  // Admin creation/edit modals
-  const [newAdminModal, setNewAdminModal] = useState(false);
-  const [newAdminMode, setNewAdminMode] = useState<'email_password' | 'uid'>('email_password');
-  const [creatingAdmin, setCreatingAdmin] = useState(false);
-  const [newAdminError, setNewAdminError] = useState('');
-  const [showNewAdminPassword, setShowNewAdminPassword] = useState(false);
-  const [newAdminForm, setNewAdminForm] = useState({
-    uid: '',
-    firstName: '',
-    lastName: '',
-    email: '',
-    password: '',
-    confirmPassword: '',
-    role: 'SUPER_ADMIN' as AdminRecord['role'],
-  });
-  const [editAdminTarget, setEditAdminTarget] = useState<AdminRecord | null>(null);
-  const [editAdminForm, setEditAdminForm] = useState({
-    firstName: '',
-    lastName: '',
-    email: '',
-    role: 'TRANSACTION_ADMIN' as AdminRecord['role'],
-    isActive: true,
-  });
+  // Single-admin lock state
+  const [primaryAdminLocked, setPrimaryAdminLocked] = useState<boolean | null>(null);
+  const [lockingSingleAdmin, setLockingSingleAdmin] = useState(false);
 
   // Confirmation modal state
   const [confirmState, setConfirmState] = useState<{
@@ -299,11 +282,20 @@ export function AdminDashboard() {
     };
   }, [adminRecord, pushToast]);
 
+  useEffect(() => {
+    if (!adminRecord) return;
+    isPrimaryAdminClaimed()
+      .then((claimed) => setPrimaryAdminLocked(claimed))
+      .catch(() => {});
+  }, [adminRecord]);
+
   const isSuperAdmin = adminRecord?.role === 'SUPER_ADMIN';
-  const canApproveTx =
-    adminRecord?.role === 'SUPER_ADMIN' || adminRecord?.role === 'TRANSACTION_ADMIN';
-  const canEditCustomer =
-    adminRecord?.role === 'SUPER_ADMIN' || adminRecord?.role === 'SUPPORT_ADMIN';
+  const canApproveTx = Boolean(adminRecord);
+  const canEditCustomer = Boolean(adminRecord);
+  const extraAdmins = useMemo(
+    () => (adminRecord ? adminUsers.filter((a) => a.uid !== adminRecord.uid) : []),
+    [adminUsers, adminRecord]
+  );
 
   const hasLegacyStarterData = useMemo(() => {
     const legacyCustomerSet = new Set<string>(LEGACY_STARTER_CUSTOMER_IDS);
@@ -397,6 +389,10 @@ export function AdminDashboard() {
       balanceEuros: (c.balanceCents / 100).toFixed(2),
       status: c.status,
       cardTier: c.cardTier,
+      monthlyLimitEuros: String(Math.round(c.monthlyLimitCents / 100)),
+      cardFrozen: c.cardFrozen,
+      contactlessEnabled: c.contactlessEnabled,
+      onlinePaymentsEnabled: c.onlinePaymentsEnabled,
       addressLine: c.addressLine,
       city: c.city,
       postalCode: c.postalCode,
@@ -410,6 +406,11 @@ export function AdminDashboard() {
       t.status,
       t.description
     );
+    const rawDate = (t.transactionDate || t.createdAt || '').replace('T', ' ').trim();
+    const datePart = /^\d{4}-\d{2}-\d{2}/.test(rawDate)
+      ? rawDate.slice(0, 10)
+      : new Date().toISOString().slice(0, 10);
+    const timeMatch = rawDate.match(/\b(\d{2}:\d{2})/);
     setEditTxTarget(t);
     setEditTxError('');
     setEditTxForm({
@@ -419,7 +420,8 @@ export function AdminDashboard() {
       merchantOrCounterparty: t.merchantOrCounterparty,
       description: t.description,
       status: t.status,
-      transactionDate: (t.transactionDate || t.createdAt).slice(0, 10),
+      transactionDate: datePart,
+      transactionTime: timeMatch ? timeMatch[1] : '',
       reviewNote: t.reviewNote,
       syncCustomerBalance: oldImpact !== null,
     });
@@ -436,6 +438,7 @@ export function AdminDashboard() {
       description: '',
       status: 'APPROVED',
       transactionDate: new Date().toISOString().slice(0, 10),
+      transactionTime: new Date().toTimeString().slice(0, 5),
       reviewNote: '',
       syncCustomerBalance: true,
     });
@@ -578,7 +581,6 @@ export function AdminDashboard() {
     { id: 'transactions', label: 'Transactions', icon: Activity },
     { id: 'approvals', label: `Pending Approvals (${pendingQueue.length})`, icon: Clock },
     { id: 'reports', label: 'Reports', icon: BarChart3 },
-    { id: 'admins', label: 'Admin Users', icon: UserCog, superOnly: true },
     { id: 'audit', label: 'Audit Logs', icon: FileText, superOnly: true },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
@@ -702,6 +704,38 @@ export function AdminDashboard() {
         </header>
 
         <main className="flex-1 p-6 max-w-[1280px] w-full mx-auto">
+          {!loading && isSuperAdmin && extraAdmins.length > 0 && (
+            <div className="mb-5 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+              <span>
+                Single Admin Mode: {extraAdmins.length} extra administrator record(s) from earlier setup still exist in Firestore. Remove them so only your account ({adminRecord.email}) remains.
+              </span>
+              <button
+                type="button"
+                disabled={lockingSingleAdmin}
+                onClick={async () => {
+                  setLockingSingleAdmin(true);
+                  try {
+                    const removed = await adminLockSinglePrimaryAdmin(
+                      adminRecord,
+                      extraAdmins.map((a) => a.uid)
+                    );
+                    setPrimaryAdminLocked(true);
+                    pushToast(
+                      'success',
+                      `Removed ${removed} extra admin record(s). Single-admin login is now enforced.`
+                    );
+                  } catch (err: any) {
+                    pushToast('error', err.message || 'Could not remove extra admin records.');
+                  } finally {
+                    setLockingSingleAdmin(false);
+                  }
+                }}
+                className="px-3.5 py-1.5 rounded-lg bg-amber-900 text-white font-semibold hover:bg-amber-800 whitespace-nowrap disabled:opacity-50"
+              >
+                {lockingSingleAdmin ? 'Removing...' : 'Enforce Single Admin Only'}
+              </button>
+            </div>
+          )}
           {!loading && isSuperAdmin && hasLegacyStarterData && (
             <div className="mb-5 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
               <span>
@@ -947,7 +981,7 @@ export function AdminDashboard() {
                                 onClick={() => setSelectedCustomerId(c.id)}
                                 className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-xs font-medium hover:bg-stone-100"
                               >
-                                Profile
+                                Info &amp; History
                               </button>
                               {canEditCustomer && (
                                 <button
@@ -955,7 +989,7 @@ export function AdminDashboard() {
                                   onClick={() => openEditModal(c)}
                                   className="px-2.5 py-1.5 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold hover:bg-[#efd200]"
                                 >
-                                  Edit
+                                  Edit Info
                                 </button>
                               )}
                               {canEditCustomer && c.status !== 'CLOSED' && (
@@ -1230,7 +1264,7 @@ export function AdminDashboard() {
                                 {formatEuros(t.amountCents)}
                               </td>
                               <td className="py-3 px-4 font-mono text-xs text-neutral-500 whitespace-nowrap">
-                                {(t.transactionDate || t.createdAt).slice(0, 10)}
+                                {formatTxDateDisplay(t)}
                               </td>
                               <td className="py-3 px-4">
                                 <span
@@ -1261,7 +1295,7 @@ export function AdminDashboard() {
                                     onClick={() => openEditTxModal(t)}
                                     className="px-2.5 py-1 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold hover:bg-[#efd200]"
                                   >
-                                    Edit
+                                    Edit / Date
                                   </button>
                                 )}
                                 {canApproveTx && targetCust && t.status === 'PENDING' && (
@@ -1467,92 +1501,6 @@ export function AdminDashboard() {
                 </div>
               )}
 
-              {/* 7. ADMIN USERS (SUPER_ADMIN ONLY) */}
-              {activeTab === 'admins' && isSuperAdmin && (
-                <div className="space-y-5">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h2 className="font-display text-xl font-bold">Administrator Accounts</h2>
-                      <p className="text-xs text-neutral-500">
-                        Create Primary Admins (SUPER_ADMIN) or staff administrators with Email &amp; Password or Google sign-in.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNewAdminError('');
-                        setNewAdminMode('email_password');
-                        setNewAdminModal(true);
-                      }}
-                      className="px-4 py-2.5 rounded-xl bg-[#FFE000] text-neutral-950 text-xs font-semibold"
-                    >
-                      Add Admin User
-                    </button>
-                  </div>
-
-                  <div className="overflow-x-auto rounded-2xl bg-white border border-stone-200">
-                    <table className="w-full text-left border-collapse min-w-[760px]">
-                      <thead>
-                        <tr className="border-b border-stone-200 bg-stone-50 text-xs font-semibold text-neutral-500">
-                          <th className="py-3 px-4">Administrator</th>
-                          <th className="py-3 px-4">Firebase UID</th>
-                          <th className="py-3 px-4">Role</th>
-                          <th className="py-3 px-4">Status</th>
-                          <th className="py-3 px-4">Granted</th>
-                          <th className="py-3 px-4 text-right">Manage</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-stone-200 text-sm">
-                        {adminUsers.map((adm) => (
-                          <tr key={adm.uid}>
-                            <td className="py-3 px-4">
-                              <div className="font-semibold">
-                                {adm.firstName} {adm.lastName}
-                              </div>
-                              <div className="text-xs text-neutral-500">{adm.email}</div>
-                            </td>
-                            <td className="py-3 px-4 font-mono text-xs text-neutral-500">
-                              {adm.uid}
-                            </td>
-                            <td className="py-3 px-4 font-mono text-xs font-semibold">
-                              {adm.role}
-                            </td>
-                            <td className="py-3 px-4 text-xs font-semibold">
-                              {adm.isActive ? (
-                                <span className="text-emerald-700">ACTIVE</span>
-                              ) : (
-                                <span className="text-red-700">DEACTIVATED</span>
-                              )}
-                            </td>
-                            <td className="py-3 px-4 font-mono text-xs text-neutral-500">
-                              {adm.grantedAt.slice(0, 10)}
-                            </td>
-                            <td className="py-3 px-4 text-right space-x-2 whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditAdminTarget(adm);
-                                  setEditAdminForm({
-                                    firstName: adm.firstName,
-                                    lastName: adm.lastName,
-                                    email: adm.email,
-                                    role: adm.role,
-                                    isActive: adm.isActive,
-                                  });
-                                }}
-                                className="px-2.5 py-1.5 rounded-lg border border-stone-300 text-xs font-medium"
-                              >
-                                Edit Role / Status
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-
               {/* 8. IMMUTABLE AUDIT LOGS (SUPER_ADMIN ONLY) */}
               {activeTab === 'audit' && isSuperAdmin && (
                 <div className="space-y-5">
@@ -1647,11 +1595,51 @@ export function AdminDashboard() {
                   </div>
 
                   <div className="lg:col-span-6 rounded-2xl bg-white border border-stone-200 p-6 space-y-4">
-                    <h2 className="font-display text-lg font-bold">Authentication &amp; Navigation</h2>
+                    <h2 className="font-display text-lg font-bold">Single-Administrator Security</h2>
                     <p className="text-xs text-neutral-600 leading-relaxed">
-                      Administrator access is protected by verified Google Sign-In and enforced server-side via Cloud Firestore Security Rules.
+                      This console operates in strict Single-Admin Mode: only one verified administrator login is allowed, enforced server-side via Cloud Firestore Security Rules.
                     </p>
-                    <div className="flex flex-wrap gap-3 pt-2">
+                    <div className="rounded-xl bg-stone-50 border border-stone-200 p-3.5 text-xs space-y-1.5">
+                      <div className="flex justify-between">
+                        <span className="text-neutral-500">Admin Mode</span>
+                        <span className="font-semibold text-emerald-700">
+                          Single Admin Only ({adminUsers.length || 1} record)
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-neutral-500">Primary Slot Status</span>
+                        <span className="font-mono font-semibold">
+                          {primaryAdminLocked ? 'Locked to this account' : 'Ready to lock'}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-3 pt-1">
+                      {(primaryAdminLocked === false || extraAdmins.length > 0) && (
+                        <button
+                          type="button"
+                          disabled={lockingSingleAdmin}
+                          onClick={async () => {
+                            setLockingSingleAdmin(true);
+                            try {
+                              await adminLockSinglePrimaryAdmin(
+                                adminRecord,
+                                extraAdmins.map((a) => a.uid)
+                              );
+                              setPrimaryAdminLocked(true);
+                              pushToast('success', 'Console locked exclusively to this admin account.');
+                            } catch (err: any) {
+                              pushToast('error', err.message || 'Could not lock single admin mode.');
+                            } finally {
+                              setLockingSingleAdmin(false);
+                            }
+                          }}
+                          className="px-4 py-2.5 rounded-xl bg-[#FFE000] text-neutral-950 text-xs font-semibold hover:bg-[#efd200] disabled:opacity-50"
+                        >
+                          {lockingSingleAdmin
+                            ? 'Locking...'
+                            : 'Lock Console to This Single Admin'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => navigate('/')}
@@ -1675,10 +1663,10 @@ export function AdminDashboard() {
         </main>
       </div>
 
-      {/* Customer Profile Drawer */}
+      {/* Customer Profile & History Drawer */}
       {selectedCustomerDrawer && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-xs">
-          <div className="w-full max-w-xl bg-white h-full overflow-y-auto p-6 shadow-2xl space-y-6">
+          <div className="w-full max-w-2xl bg-white h-full overflow-y-auto p-6 shadow-2xl space-y-6">
             <div className="flex items-center justify-between border-b border-stone-200 pb-4">
               <div>
                 <h3 className="font-display text-xl font-bold">
@@ -1695,9 +1683,9 @@ export function AdminDashboard() {
                   <button
                     type="button"
                     onClick={() => openEditModal(selectedCustomerDrawer.customer)}
-                    className="px-3 py-1.5 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold"
+                    className="px-3 py-1.5 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold hover:bg-[#efd200]"
                   >
-                    Edit Profile &amp; Balance
+                    Edit Info &amp; Balance
                   </button>
                 )}
                 <button
@@ -1720,7 +1708,7 @@ export function AdminDashboard() {
               <div className="p-4 rounded-xl bg-stone-50 border border-stone-200">
                 <div className="text-xs text-neutral-500">Status &amp; Card</div>
                 <div className="font-semibold mt-1">
-                  {selectedCustomerDrawer.customer.status} · ••••{' '}
+                  {selectedCustomerDrawer.customer.status} · {selectedCustomerDrawer.customer.cardTier} · ••••{' '}
                   {selectedCustomerDrawer.customer.cardLast4}
                 </div>
               </div>
@@ -1733,18 +1721,30 @@ export function AdminDashboard() {
               </div>
               <div>
                 <span className="text-neutral-500">Phone:</span>{' '}
-                {selectedCustomerDrawer.customer.phone}
+                {selectedCustomerDrawer.customer.phone || '—'}
               </div>
               <div>
                 <span className="text-neutral-500">Address:</span>{' '}
-                {selectedCustomerDrawer.customer.addressLine},{' '}
-                {selectedCustomerDrawer.customer.postalCode} {selectedCustomerDrawer.customer.city}
+                {[
+                  selectedCustomerDrawer.customer.addressLine,
+                  selectedCustomerDrawer.customer.postalCode,
+                  selectedCustomerDrawer.customer.city,
+                ]
+                  .filter(Boolean)
+                  .join(', ') || '—'}
+              </div>
+              <div>
+                <span className="text-neutral-500">Card Controls:</span>{' '}
+                Limit {formatEuros(selectedCustomerDrawer.customer.monthlyLimitCents)}/mo ·{' '}
+                {selectedCustomerDrawer.customer.cardFrozen ? 'Frozen' : 'Unfrozen'} ·{' '}
+                {selectedCustomerDrawer.customer.contactlessEnabled ? 'Contactless On' : 'Contactless Off'} ·{' '}
+                {selectedCustomerDrawer.customer.onlinePaymentsEnabled ? 'Online On' : 'Online Off'}
               </div>
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-2">
-                <h4 className="font-semibold text-sm">Customer Transactions</h4>
+                <h4 className="font-semibold text-sm">Customer Transaction History</h4>
                 {canApproveTx && (
                   <button
                     type="button"
@@ -1752,7 +1752,7 @@ export function AdminDashboard() {
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold hover:bg-[#efd200]"
                   >
                     <Plus className="h-3 w-3" />
-                    <span>Add Transaction</span>
+                    <span>Add History Entry</span>
                   </button>
                 )}
               </div>
@@ -1761,7 +1761,8 @@ export function AdminDashboard() {
                   <div key={t.id} className="p-3 flex items-center justify-between gap-3 text-xs">
                     <div className="min-w-0">
                       <div className="font-semibold truncate">
-                        {t.txCode} · {t.type.replace('_', ' ')} · {(t.transactionDate || t.createdAt).slice(0, 10)}
+                        {t.txCode} · {t.type.replace('_', ' ')} ·{' '}
+                        <span className="font-mono text-neutral-700">{formatTxDateDisplay(t)}</span>
                       </div>
                       <div className="text-neutral-700 font-medium truncate">
                         {t.merchantOrCounterparty}
@@ -1778,9 +1779,9 @@ export function AdminDashboard() {
                           <button
                             type="button"
                             onClick={() => openEditTxModal(t)}
-                            className="px-2 py-1 rounded-md border border-stone-300 text-[11px] font-semibold hover:bg-stone-100"
+                            className="px-2.5 py-1 rounded-md bg-[#FFE000] text-neutral-950 text-[11px] font-semibold hover:bg-[#efd200]"
                           >
-                            Edit
+                            Edit / Date
                           </button>
                           <button
                             type="button"
@@ -2141,47 +2142,114 @@ export function AdminDashboard() {
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setEditProfileModal(null)}
-                className="px-4 py-2 rounded-lg border border-stone-300 text-xs font-medium"
-              >
-                Cancel
-              </button>
+            <div className="rounded-xl bg-stone-50 border border-stone-200 p-3.5 space-y-2.5">
+              <div>
+                <label className="block text-xs font-medium mb-1">Monthly Card Limit (EUR)</label>
+                <input
+                  type="number"
+                  min="100"
+                  max="100000"
+                  step="50"
+                  value={editForm.monthlyLimitEuros}
+                  onChange={(e) =>
+                    setEditForm((f) => ({ ...f, monthlyLimitEuros: e.target.value }))
+                  }
+                  className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editForm.cardFrozen}
+                    onChange={(e) => setEditForm((f) => ({ ...f, cardFrozen: e.target.checked }))}
+                    className="accent-[#FFE000]"
+                  />
+                  <span>Card Frozen</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editForm.contactlessEnabled}
+                    onChange={(e) =>
+                      setEditForm((f) => ({ ...f, contactlessEnabled: e.target.checked }))
+                    }
+                    className="accent-[#FFE000]"
+                  />
+                  <span>Contactless</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editForm.onlinePaymentsEnabled}
+                    onChange={(e) =>
+                      setEditForm((f) => ({ ...f, onlinePaymentsEnabled: e.target.checked }))
+                    }
+                    className="accent-[#FFE000]"
+                  />
+                  <span>Online Pay</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => {
-                  const target = editProfileModal;
-                  const snapshotForm = { ...editForm };
+                  const cid = editProfileModal.id;
                   setEditProfileModal(null);
-                  askConfirm({
-                    title: 'Save Customer Profile & Balance',
-                    description: `Save changes for ${target.accountNumber} (New balance: ${Number(
-                      snapshotForm.balanceEuros || 0
-                    ).toFixed(2)} €)?`,
-                    confirmLabel: 'Save Changes',
-                    action: async () => {
-                      await adminEditCustomerAndBalance(adminRecord, target, {
-                        firstName: snapshotForm.firstName,
-                        lastName: snapshotForm.lastName,
-                        email: snapshotForm.email,
-                        phone: snapshotForm.phone,
-                        addressLine: snapshotForm.addressLine,
-                        city: snapshotForm.city,
-                        postalCode: snapshotForm.postalCode,
-                        balanceEuros: Number(snapshotForm.balanceEuros),
-                        status: snapshotForm.status,
-                        cardTier: snapshotForm.cardTier,
-                      });
-                      pushToast('success', 'Customer profile and balance saved permanently.');
-                    },
-                  });
+                  setSelectedCustomerId(cid);
                 }}
-                className="px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold"
+                className="text-xs font-semibold text-neutral-700 underline hover:text-neutral-950"
               >
-                Save Changes
+                Manage History &amp; Dates →
               </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditProfileModal(null)}
+                  className="px-4 py-2 rounded-lg border border-stone-300 text-xs font-medium"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = editProfileModal;
+                    const snapshotForm = { ...editForm };
+                    setEditProfileModal(null);
+                    askConfirm({
+                      title: 'Save Customer Profile & Balance',
+                      description: `Save changes for ${target.accountNumber} (New balance: ${Number(
+                        snapshotForm.balanceEuros || 0
+                      ).toFixed(2)} €)?`,
+                      confirmLabel: 'Save Changes',
+                      action: async () => {
+                        await adminEditCustomerAndBalance(adminRecord, target, {
+                          firstName: snapshotForm.firstName,
+                          lastName: snapshotForm.lastName,
+                          email: snapshotForm.email,
+                          phone: snapshotForm.phone,
+                          addressLine: snapshotForm.addressLine,
+                          city: snapshotForm.city,
+                          postalCode: snapshotForm.postalCode,
+                          balanceEuros: Number(snapshotForm.balanceEuros),
+                          status: snapshotForm.status,
+                          cardTier: snapshotForm.cardTier,
+                          monthlyLimitEuros: Number(snapshotForm.monthlyLimitEuros || 2500),
+                          cardFrozen: snapshotForm.cardFrozen,
+                          contactlessEnabled: snapshotForm.contactlessEnabled,
+                          onlinePaymentsEnabled: snapshotForm.onlinePaymentsEnabled,
+                        });
+                        pushToast('success', 'Customer profile and balance saved permanently.');
+                      },
+                    });
+                  }}
+                  className="px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold"
+                >
+                  Save Changes
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -2276,9 +2344,7 @@ export function AdminDashboard() {
             </div>
             <div className="flex justify-between">
               <span className="text-neutral-500">Date</span>
-              <span className="font-mono">
-                {(selectedTx.transactionDate || selectedTx.createdAt).slice(0, 10)}
-              </span>
+              <span className="font-mono">{formatTxDateDisplay(selectedTx)}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-neutral-500">Counterparty</span>
@@ -2430,7 +2496,7 @@ export function AdminDashboard() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium mb-1">Amount (EUR)</label>
                   <input
@@ -2451,6 +2517,17 @@ export function AdminDashboard() {
                     value={editTxForm.transactionDate}
                     onChange={(e) =>
                       setEditTxForm((f) => ({ ...f, transactionDate: e.target.value }))
+                    }
+                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Time (optional)</label>
+                  <input
+                    type="time"
+                    value={editTxForm.transactionTime}
+                    onChange={(e) =>
+                      setEditTxForm((f) => ({ ...f, transactionTime: e.target.value }))
                     }
                     className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-mono"
                   />
@@ -2550,6 +2627,9 @@ export function AdminDashboard() {
                     setEditTxError('');
                     setSavingTxEdit(true);
                     try {
+                      const combinedDate = editTxForm.transactionTime.trim()
+                        ? `${editTxForm.transactionDate.trim()} ${editTxForm.transactionTime.trim()}`
+                        : editTxForm.transactionDate.trim();
                       await adminEditTransaction(adminRecord, editTxTarget, targetCust, {
                         type: editTxForm.type,
                         category: editTxForm.category,
@@ -2557,7 +2637,7 @@ export function AdminDashboard() {
                         description: editTxForm.description,
                         merchantOrCounterparty: editTxForm.merchantOrCounterparty,
                         status: editTxForm.status,
-                        transactionDate: editTxForm.transactionDate,
+                        transactionDate: combinedDate,
                         reviewNote: editTxForm.reviewNote,
                         syncCustomerBalance: canSync && editTxForm.syncCustomerBalance,
                       });
@@ -2659,7 +2739,7 @@ export function AdminDashboard() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-xs font-medium mb-1">Amount (EUR)</label>
                 <input
@@ -2678,6 +2758,17 @@ export function AdminDashboard() {
                   value={newTxForm.transactionDate}
                   onChange={(e) =>
                     setNewTxForm((f) => ({ ...f, transactionDate: e.target.value }))
+                  }
+                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">Time (optional)</label>
+                <input
+                  type="time"
+                  value={newTxForm.transactionTime}
+                  onChange={(e) =>
+                    setNewTxForm((f) => ({ ...f, transactionTime: e.target.value }))
                   }
                   className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-mono"
                 />
@@ -2756,6 +2847,9 @@ export function AdminDashboard() {
                   setNewTxError('');
                   setCreatingTx(true);
                   try {
+                    const combinedDate = newTxForm.transactionTime.trim()
+                      ? `${newTxForm.transactionDate.trim()} ${newTxForm.transactionTime.trim()}`
+                      : newTxForm.transactionDate.trim();
                     const code = await adminCreateTransaction(adminRecord, targetCust, {
                       type: newTxForm.type,
                       category: newTxForm.category,
@@ -2763,7 +2857,7 @@ export function AdminDashboard() {
                       description: newTxForm.description,
                       merchantOrCounterparty: newTxForm.merchantOrCounterparty,
                       status: newTxForm.status,
-                      transactionDate: newTxForm.transactionDate,
+                      transactionDate: combinedDate,
                       reviewNote: newTxForm.reviewNote,
                       syncCustomerBalance: newTxForm.syncCustomerBalance,
                     });
@@ -2856,374 +2950,6 @@ export function AdminDashboard() {
           </div>
         );
       })()}
-
-      {/* Add Admin Modal */}
-      {newAdminModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white border border-stone-200 p-6 space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-start justify-between border-b border-stone-200 pb-3">
-              <div>
-                <h3 className="font-display text-lg font-bold">Create Administrator</h3>
-                <p className="text-xs text-neutral-500 mt-0.5">
-                  Create a Primary Admin (SUPER_ADMIN) or staff role without signing out.
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={creatingAdmin}
-                onClick={() => setNewAdminModal(false)}
-                className="p-1 rounded-lg hover:bg-stone-100"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 rounded-xl bg-stone-100 p-1">
-              <button
-                type="button"
-                disabled={creatingAdmin}
-                onClick={() => {
-                  setNewAdminMode('email_password');
-                  setNewAdminError('');
-                }}
-                className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                  newAdminMode === 'email_password'
-                    ? 'bg-white text-neutral-950 shadow-sm'
-                    : 'text-neutral-600 hover:text-neutral-950'
-                }`}
-              >
-                Email &amp; Password
-              </button>
-              <button
-                type="button"
-                disabled={creatingAdmin}
-                onClick={() => {
-                  setNewAdminMode('uid');
-                  setNewAdminError('');
-                }}
-                className={`py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                  newAdminMode === 'uid'
-                    ? 'bg-white text-neutral-950 shadow-sm'
-                    : 'text-neutral-600 hover:text-neutral-950'
-                }`}
-              >
-                Existing Firebase UID
-              </button>
-            </div>
-
-            {newAdminError && (
-              <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700 leading-relaxed">
-                {newAdminError}
-              </div>
-            )}
-
-            {newAdminMode === 'uid' && (
-              <div>
-                <label className="block text-xs font-medium mb-1">Firebase User UID</label>
-                <input
-                  type="text"
-                  placeholder="e.g. a1b2c3d4..."
-                  value={newAdminForm.uid}
-                  onChange={(e) => setNewAdminForm((f) => ({ ...f, uid: e.target.value }))}
-                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm font-mono"
-                />
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium mb-1">First Name</label>
-                <input
-                  type="text"
-                  placeholder="First Name"
-                  maxLength={60}
-                  value={newAdminForm.firstName}
-                  onChange={(e) => setNewAdminForm((f) => ({ ...f, firstName: e.target.value }))}
-                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">Last Name</label>
-                <input
-                  type="text"
-                  placeholder="Last Name"
-                  maxLength={60}
-                  value={newAdminForm.lastName}
-                  onChange={(e) => setNewAdminForm((f) => ({ ...f, lastName: e.target.value }))}
-                  className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium mb-1">Admin Email</label>
-              <input
-                type="email"
-                placeholder="admin@company.com"
-                maxLength={200}
-                value={newAdminForm.email}
-                onChange={(e) => setNewAdminForm((f) => ({ ...f, email: e.target.value }))}
-                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-              />
-            </div>
-
-            {newAdminMode === 'email_password' && (
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-xs font-medium mb-1">
-                    Password (min. 8 characters)
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showNewAdminPassword ? 'text' : 'password'}
-                      placeholder="Set initial password"
-                      minLength={8}
-                      value={newAdminForm.password}
-                      onChange={(e) => setNewAdminForm((f) => ({ ...f, password: e.target.value }))}
-                      className="w-full rounded-lg border border-stone-300 pl-3 pr-9 py-2 text-sm"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowNewAdminPassword((s) => !s)}
-                      aria-label={showNewAdminPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-neutral-500 hover:text-neutral-900"
-                    >
-                      {showNewAdminPassword ? (
-                        <EyeOff className="h-4 w-4" />
-                      ) : (
-                        <Eye className="h-4 w-4" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">Confirm Password</label>
-                  <input
-                    type={showNewAdminPassword ? 'text' : 'password'}
-                    placeholder="Re-enter password"
-                    minLength={8}
-                    value={newAdminForm.confirmPassword}
-                    onChange={(e) =>
-                      setNewAdminForm((f) => ({ ...f, confirmPassword: e.target.value }))
-                    }
-                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                  />
-                </div>
-              </div>
-            )}
-
-            <div>
-              <label className="block text-xs font-medium mb-1">Admin Role</label>
-              <select
-                value={newAdminForm.role}
-                onChange={(e) =>
-                  setNewAdminForm((f) => ({
-                    ...f,
-                    role: e.target.value as AdminRecord['role'],
-                  }))
-                }
-                className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-              >
-                <option value="SUPER_ADMIN">SUPER_ADMIN (Primary Admin)</option>
-                <option value="TRANSACTION_ADMIN">TRANSACTION_ADMIN</option>
-                <option value="SUPPORT_ADMIN">SUPPORT_ADMIN</option>
-              </select>
-            </div>
-
-            {newAdminMode === 'email_password' && (
-              <div className="rounded-lg bg-stone-50 border border-stone-200 p-3 text-xs text-neutral-600 leading-relaxed">
-                A verification email will be sent to the new administrator. They must click the link in that email once before signing in.
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={creatingAdmin}
-                onClick={() => setNewAdminModal(false)}
-                className="px-4 py-2 rounded-lg border border-stone-300 text-xs font-medium disabled:opacity-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={creatingAdmin}
-                onClick={async () => {
-                  setNewAdminError('');
-                  const fn = newAdminForm.firstName.trim();
-                  const ln = newAdminForm.lastName.trim();
-                  const em = newAdminForm.email.trim().toLowerCase();
-                  if (!fn || !ln || !em.includes('@')) {
-                    setNewAdminError('First name, last name, and a valid email address are required.');
-                    return;
-                  }
-
-                  if (newAdminMode === 'email_password') {
-                    if (newAdminForm.password.length < 8) {
-                      setNewAdminError('Password must be at least 8 characters long.');
-                      return;
-                    }
-                    if (newAdminForm.password !== newAdminForm.confirmPassword) {
-                      setNewAdminError('Passwords do not match.');
-                      return;
-                    }
-                  } else if (!newAdminForm.uid.trim()) {
-                    setNewAdminError('Please enter a valid Firebase User UID.');
-                    return;
-                  }
-
-                  setCreatingAdmin(true);
-                  try {
-                    let targetUid = newAdminForm.uid.trim();
-                    let verificationSent = false;
-                    if (newAdminMode === 'email_password') {
-                      const created = await createSecondaryAdminAuthAccount({
-                        email: em,
-                        password: newAdminForm.password,
-                        firstName: fn,
-                        lastName: ln,
-                      });
-                      targetUid = created.uid;
-                      verificationSent = created.verificationSent;
-                    }
-
-                    await adminUpsertAdminRecord(
-                      adminRecord,
-                      {
-                        uid: targetUid,
-                        email: em,
-                        firstName: fn,
-                        lastName: ln,
-                        role: newAdminForm.role,
-                        isActive: true,
-                      },
-                      true
-                    );
-
-                    setNewAdminModal(false);
-                    setNewAdminForm({
-                      uid: '',
-                      firstName: '',
-                      lastName: '',
-                      email: '',
-                      password: '',
-                      confirmPassword: '',
-                      role: 'SUPER_ADMIN',
-                    });
-                    pushToast(
-                      'success',
-                      newAdminMode === 'email_password'
-                        ? `Administrator (${em}) created.${verificationSent ? ' Verification email sent.' : ''}`
-                        : 'Administrator record created.'
-                    );
-                  } catch (err: any) {
-                    const msg = err.message || 'Could not add admin.';
-                    setNewAdminError(msg);
-                    pushToast('error', msg);
-                  } finally {
-                    setCreatingAdmin(false);
-                  }
-                }}
-                className="px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold disabled:opacity-50"
-              >
-                {creatingAdmin ? 'Creating...' : 'Create Admin'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Edit Admin Modal */}
-      {editAdminTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white border border-stone-200 p-6 space-y-4">
-            <h3 className="font-display text-lg font-bold">Edit Administrator</h3>
-            <div className="grid grid-cols-2 gap-3">
-              <input
-                type="text"
-                value={editAdminForm.firstName}
-                onChange={(e) => setEditAdminForm((f) => ({ ...f, firstName: e.target.value }))}
-                className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-              />
-              <input
-                type="text"
-                value={editAdminForm.lastName}
-                onChange={(e) => setEditAdminForm((f) => ({ ...f, lastName: e.target.value }))}
-                className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-              />
-            </div>
-            <input
-              type="email"
-              value={editAdminForm.email}
-              onChange={(e) => setEditAdminForm((f) => ({ ...f, email: e.target.value }))}
-              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-            />
-            <select
-              value={editAdminForm.role}
-              onChange={(e) =>
-                setEditAdminForm((f) => ({
-                  ...f,
-                  role: e.target.value as AdminRecord['role'],
-                }))
-              }
-              className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-            >
-              <option value="TRANSACTION_ADMIN">TRANSACTION_ADMIN</option>
-              <option value="SUPPORT_ADMIN">SUPPORT_ADMIN</option>
-              <option value="SUPER_ADMIN">SUPER_ADMIN</option>
-            </select>
-            <label className="flex items-center gap-2 text-xs">
-              <input
-                type="checkbox"
-                checked={editAdminForm.isActive}
-                onChange={(e) => setEditAdminForm((f) => ({ ...f, isActive: e.target.checked }))}
-                className="accent-[#FFE000]"
-              />
-              <span>Account Active</span>
-            </label>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEditAdminTarget(null)}
-                className="px-4 py-2 rounded-lg border border-stone-300 text-xs font-medium"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const target = editAdminTarget;
-                  const formSnap = { ...editAdminForm };
-                  setEditAdminTarget(null);
-                  askConfirm({
-                    title: 'Update Administrator Account',
-                    description: `Save role and activation updates for ${target.email}?`,
-                    confirmLabel: 'Save Admin Update',
-                    action: async () => {
-                      await adminUpsertAdminRecord(
-                        adminRecord,
-                        {
-                          uid: target.uid,
-                          email: formSnap.email,
-                          firstName: formSnap.firstName,
-                          lastName: formSnap.lastName,
-                          role: formSnap.role,
-                          isActive: formSnap.isActive,
-                        },
-                        false
-                      );
-                      pushToast('success', 'Administrator updated.');
-                    },
-                  });
-                }}
-                className="px-4 py-2 rounded-lg bg-[#FFE000] text-neutral-950 text-xs font-semibold"
-              >
-                Save Changes
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Global Confirmation Dialog */}
       {confirmState && (

@@ -71,7 +71,7 @@
     },
     "AdminMarker": {
       "title": "AdminMarker",
-      "description": "Explicitly provisioned Firebase admin identity marker.",
+      "description": "Single administrator identity marker.",
       "type": "object",
       "properties": {
         "uid": {
@@ -97,7 +97,7 @@
         },
         "role": {
           "type": "string",
-          "enum": ["SUPER_ADMIN", "TRANSACTION_ADMIN", "SUPPORT_ADMIN"]
+          "enum": ["SUPER_ADMIN"]
         },
         "isActive": {
           "type": "boolean"
@@ -492,9 +492,77 @@
         "createdAt"
       ]
     },
+    "PendingOnboarding": {
+      "title": "PendingOnboarding",
+      "description": "Server-persisted onboarding profile awaiting email verification completion.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["CUSTOMER", "PRIMARY_ADMIN"]
+        },
+        "firstName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "lastName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "addressLine": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "postalCode": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "cardTier": {
+          "type": "string",
+          "enum": ["CLASSIC", "MY_NIVELLE", "CHROME", "METAL"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "kind",
+        "firstName",
+        "lastName",
+        "phone",
+        "addressLine",
+        "postalCode",
+        "city",
+        "cardTier",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "ContactMessage": {
       "title": "ContactMessage",
-      "description": "Customer support inquiry message.",
+      "description": "Customer and public visitor support inquiry message.",
       "type": "object",
       "properties": {
         "ownerUid": {
@@ -583,6 +651,10 @@
       "schema": { "$ref": "#/entities/DemoUserSync" },
       "description": "Owner-only user synchronization document."
     },
+    "/pendingOnboarding/{userId}": {
+      "schema": { "$ref": "#/entities/PendingOnboarding" },
+      "description": "Owner-only temporary onboarding profile persisted during email verification."
+    },
     "/demoProfiles/{profileId}": {
       "schema": { "$ref": "#/entities/DemoProfilePref" },
       "description": "Owner-only synced preference document."
@@ -609,7 +681,7 @@
     },
     "/contactMessages/{msgId}": {
       "schema": { "$ref": "#/entities/ContactMessage" },
-      "description": "Authenticated customer support inquiries."
+      "description": "Customer and public support inquiries."
     },
     "/system/{docId}": {
       "schema": { "$ref": "#/entities/SystemState" },

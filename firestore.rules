@@ -28,23 +28,25 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    function isBootstrappedAdmin() {
-      return isVerified() && request.auth.token.email == 'thomaspascal079@gmail.com';
+    function hasVerifiedEmail() {
+      return isVerified() && ('email' in request.auth.token) && request.auth.token.email is string;
+    }
+
+    function authEmailLower() {
+      return request.auth.token.email.lower();
+    }
+
+    function isDesignatedSingleAdmin() {
+      return hasVerifiedEmail()
+        && authEmailLower() == 'accordionmusic630@gmail.com';
     }
 
     function isAdmin() {
-      return isBootstrappedAdmin() || (
-        isVerified() &&
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.isActive == true
-      );
+      return isDesignatedSingleAdmin();
     }
 
     function isSuperAdmin() {
-      return isBootstrappedAdmin() || (
-        isAdmin() &&
-        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'SUPER_ADMIN'
-      );
+      return isAdmin();
     }
 
     function isValidUserSyncCreate(data, userId) {
@@ -67,6 +69,51 @@ service cloud.firestore {
         && data.createdAt == existing().createdAt
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPendingOnboardingCreate(data, userId) {
+      return data.keys().hasAll([
+          'ownerUid', 'kind', 'firstName', 'lastName', 'phone',
+          'addressLine', 'postalCode', 'city', 'cardTier', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'kind', 'firstName', 'lastName', 'phone',
+          'addressLine', 'postalCode', 'city', 'cardTier', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid == userId && data.ownerUid == request.auth.uid
+        && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.kind in ['CUSTOMER', 'PRIMARY_ADMIN']
+        && data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 60
+        && data.lastName is string && data.lastName.size() >= 1 && data.lastName.size() <= 60
+        && data.phone is string && data.phone.size() <= 30
+        && data.addressLine is string && data.addressLine.size() <= 140
+        && data.postalCode is string && data.postalCode.size() <= 20
+        && data.city is string && data.city.size() <= 80
+        && data.cardTier in ['CLASSIC', 'MY_NIVELLE', 'CHROME', 'METAL']
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPendingOnboardingUpdate(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'kind', 'firstName', 'lastName', 'phone',
+          'addressLine', 'postalCode', 'city', 'cardTier', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'kind', 'firstName', 'lastName', 'phone',
+          'addressLine', 'postalCode', 'city', 'cardTier', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid == existing().ownerUid
+        && data.createdAt == existing().createdAt
+        && data.kind in ['CUSTOMER', 'PRIMARY_ADMIN']
+        && data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 60
+        && data.lastName is string && data.lastName.size() >= 1 && data.lastName.size() <= 60
+        && data.phone is string && data.phone.size() <= 30
+        && data.addressLine is string && data.addressLine.size() <= 140
+        && data.postalCode is string && data.postalCode.size() <= 20
+        && data.city is string && data.city.size() <= 80
+        && data.cardTier in ['CLASSIC', 'MY_NIVELLE', 'CHROME', 'METAL']
         && data.updatedAt == request.time;
     }
 
@@ -100,8 +147,8 @@ service cloud.firestore {
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
         && data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 60
         && data.lastName is string && data.lastName.size() >= 1 && data.lastName.size() <= 60
-        && data.role in ['SUPER_ADMIN', 'TRANSACTION_ADMIN', 'SUPPORT_ADMIN']
-        && data.isActive is bool
+        && data.role == 'SUPER_ADMIN'
+        && data.isActive == true
         && data.grantedAt == request.time;
     }
 
@@ -113,8 +160,8 @@ service cloud.firestore {
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
         && data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 60
         && data.lastName is string && data.lastName.size() >= 1 && data.lastName.size() <= 60
-        && data.role in ['SUPER_ADMIN', 'TRANSACTION_ADMIN', 'SUPPORT_ADMIN']
-        && data.isActive is bool;
+        && data.role == 'SUPER_ADMIN'
+        && data.isActive == true;
     }
 
     function isValidCustomerShape(data) {
@@ -293,7 +340,11 @@ service cloud.firestore {
     function isValidContactMessageCreate(data) {
       return data.keys().hasAll(['ownerUid', 'name', 'email', 'topic', 'message', 'createdAt'])
         && data.keys().hasOnly(['ownerUid', 'name', 'email', 'topic', 'message', 'createdAt'])
-        && data.ownerUid is string && data.ownerUid == request.auth.uid && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128
+        && (
+          (isSignedIn() && data.ownerUid == request.auth.uid) ||
+          (!isSignedIn() && data.ownerUid == 'public')
+        )
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
         && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 100
@@ -328,8 +379,25 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /pendingOnboarding/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId
+        && isValidPendingOnboardingCreate(incoming(), userId);
+      allow update: if isSignedIn() && isValidId(userId) && request.auth.uid == userId
+        && isValidPendingOnboardingUpdate(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kind', 'firstName', 'lastName', 'phone', 'addressLine', 'postalCode', 'city', 'cardTier', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+    }
+
     match /demoProfiles/{profileId} {
-      allow get: if isVerified() && isValidId(profileId) && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow get: if isVerified() && isValidId(profileId) && (
+        isAdmin() ||
+        (resource == null && profileId == request.auth.uid) ||
+        (resource != null && existing().ownerUid == request.auth.uid)
+      );
       allow list: if isVerified() && (resource.data.ownerUid == request.auth.uid || isSuperAdmin());
       allow create: if isVerified() && isValidId(profileId) && isValidDemoProfileCreate(incoming());
       allow update: if isVerified() && isValidId(profileId)
@@ -340,38 +408,40 @@ service cloud.firestore {
     }
 
     match /admins/{adminId} {
-      allow get: if isVerified() && isValidId(adminId) && (request.auth.uid == adminId || isSuperAdmin());
-      allow list: if isSuperAdmin();
-      allow create: if isValidId(adminId) && isValidAdminCreate(incoming(), adminId) && (
-        isSuperAdmin() ||
-        (
-          isVerified() &&
-          adminId == request.auth.uid &&
-          incoming().role == 'SUPER_ADMIN' &&
-          incoming().isActive == true &&
-          !exists(/databases/$(database)/documents/system/primaryAdmin) &&
-          existsAfter(/databases/$(database)/documents/system/primaryAdmin) &&
-          getAfter(/databases/$(database)/documents/system/primaryAdmin).data.claimedByUid == request.auth.uid
-        )
-      );
-      allow update: if isSuperAdmin() && isValidId(adminId) && isValidAdminUpdate(incoming());
-      allow delete: if false;
+      allow get: if isVerified() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(adminId) && isValidAdminCreate(incoming(), adminId)
+        && adminId == request.auth.uid
+        && isAdmin();
+      allow update: if isAdmin() && isValidId(adminId) && adminId == request.auth.uid && isValidAdminUpdate(incoming());
+      allow delete: if isAdmin() && isValidId(adminId) && adminId != request.auth.uid;
     }
 
     match /customers/{customerId} {
       allow get: if isVerified() && isValidId(customerId) && (
         isAdmin() ||
-        existing().ownerUid == request.auth.uid ||
-        existing().email == request.auth.token.email
+        (resource == null && customerId == request.auth.uid) ||
+        (resource != null && (
+          existing().ownerUid == request.auth.uid ||
+          (hasVerifiedEmail() && (existing().email == authEmailLower() || existing().email == request.auth.token.email))
+        ))
       );
       allow list: if isVerified() && (
         resource.data.ownerUid == request.auth.uid ||
-        resource.data.email == request.auth.token.email ||
+        (hasVerifiedEmail() && (resource.data.email == authEmailLower() || resource.data.email == request.auth.token.email)) ||
         isAdmin()
       );
       allow create: if isVerified() && isValidId(customerId) && isValidCustomerCreate(incoming()) && (
         isAdmin() ||
-        (customerId == request.auth.uid && incoming().ownerUid == request.auth.uid && incoming().balanceCents == 0 && incoming().status == 'ACTIVE' && incoming().isActive == true && incoming().lastTxId == '')
+        (
+          customerId == request.auth.uid &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().balanceCents == 0 &&
+          incoming().status == 'ACTIVE' &&
+          incoming().isActive == true &&
+          incoming().lastTxId == '' &&
+          (!hasVerifiedEmail() || incoming().email == authEmailLower() || incoming().email == request.auth.token.email)
+        )
       );
       allow update: if isVerified() && isValidId(customerId) && isValidCustomerUpdate(incoming()) && (
         (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -379,7 +449,7 @@ service cloud.firestore {
           'balanceCents', 'status', 'isActive', 'cardTier', 'cardFrozen',
           'contactlessEnabled', 'onlinePaymentsEnabled', 'monthlyLimitCents', 'updatedAt'
         ])) ||
-        (existing().ownerUid == '' && existing().email == request.auth.token.email && incoming().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt'])) ||
+        (existing().ownerUid == '' && hasVerifiedEmail() && (existing().email == authEmailLower() || existing().email == request.auth.token.email) && incoming().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt'])) ||
         (existing().ownerUid == request.auth.uid && existing().status == 'ACTIVE' && incoming().ownerUid == existing().ownerUid && (
           incoming().diff(existing()).affectedKeys().hasOnly(['firstName', 'lastName', 'phone', 'addressLine', 'city', 'postalCode', 'updatedAt']) ||
           incoming().diff(existing()).affectedKeys().hasOnly(['cardFrozen', 'contactlessEnabled', 'onlinePaymentsEnabled', 'cardTier', 'monthlyLimitCents', 'updatedAt']) ||
@@ -392,12 +462,14 @@ service cloud.firestore {
     match /transactions/{txId} {
       allow get: if isVerified() && isValidId(txId) && (
         isAdmin() ||
-        existing().ownerUid == request.auth.uid ||
-        existing().customerEmail == request.auth.token.email
+        (resource != null && (
+          existing().ownerUid == request.auth.uid ||
+          (hasVerifiedEmail() && (existing().customerEmail == authEmailLower() || existing().customerEmail == request.auth.token.email))
+        ))
       );
       allow list: if isVerified() && (
         resource.data.ownerUid == request.auth.uid ||
-        resource.data.customerEmail == request.auth.token.email ||
+        (hasVerifiedEmail() && (resource.data.customerEmail == authEmailLower() || resource.data.customerEmail == request.auth.token.email)) ||
         isAdmin()
       );
       allow create: if isVerified() && isValidId(txId) && isValidTransactionCreate(incoming()) &&
@@ -420,7 +492,8 @@ service cloud.firestore {
       allow update: if isAdmin() && isValidId(txId) && isValidTransactionUpdate(incoming()) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'type', 'category', 'amountCents', 'description', 'merchantOrCounterparty',
-          'status', 'reviewedByUid', 'reviewedByName', 'reviewNote', 'transactionDate', 'updatedAt'
+          'status', 'reviewedByUid', 'reviewedByName', 'reviewNote', 'transactionDate',
+          'customerName', 'customerEmail', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(txId);
     }
@@ -428,12 +501,14 @@ service cloud.firestore {
     match /notifications/{notifId} {
       allow get: if isVerified() && isValidId(notifId) && (
         isAdmin() ||
-        existing().ownerUid == request.auth.uid ||
-        existing().customerEmail == request.auth.token.email
+        (resource != null && (
+          existing().ownerUid == request.auth.uid ||
+          (hasVerifiedEmail() && (existing().customerEmail == authEmailLower() || existing().customerEmail == request.auth.token.email))
+        ))
       );
       allow list: if isVerified() && (
         resource.data.ownerUid == request.auth.uid ||
-        resource.data.customerEmail == request.auth.token.email ||
+        (hasVerifiedEmail() && (resource.data.customerEmail == authEmailLower() || resource.data.customerEmail == request.auth.token.email)) ||
         isAdmin()
       );
       allow create: if isVerified() && isValidId(notifId) && isValidNotificationCreate(incoming()) &&
@@ -446,7 +521,7 @@ service cloud.firestore {
         )
       );
       allow update: if isVerified() && isValidId(notifId) && isValidNotificationUpdate(incoming()) &&
-        (isAdmin() || existing().ownerUid == request.auth.uid || existing().customerEmail == request.auth.token.email) &&
+        (isAdmin() || existing().ownerUid == request.auth.uid || (hasVerifiedEmail() && (existing().customerEmail == authEmailLower() || existing().customerEmail == request.auth.token.email))) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
       allow delete: if isAdmin() && isValidId(notifId);
     }
@@ -468,24 +543,21 @@ service cloud.firestore {
     }
 
     match /contactMessages/{msgId} {
-      allow get: if isVerified() && isValidId(msgId) && (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow get: if isVerified() && isValidId(msgId) && (isAdmin() || (resource != null && existing().ownerUid == request.auth.uid));
       allow list: if isSuperAdmin();
-      allow create: if isVerified() && isValidId(msgId) && isValidContactMessageCreate(incoming());
+      allow create: if isValidId(msgId) && isValidContactMessageCreate(incoming());
       allow update, delete: if false;
     }
 
     match /system/{docId} {
       allow get: if isVerified() && isValidId(docId) && (docId == 'primaryAdmin' || isAdmin());
       allow list: if false;
-      allow create: if isVerified() && isValidId(docId) && (
-        (docId == 'seedState' && isAdmin() && isValidSystemStateCreate(incoming())) ||
+      allow create: if isVerified() && isValidId(docId) && isAdmin() && (
+        (docId == 'seedState' && isValidSystemStateCreate(incoming())) ||
         (
           docId == 'primaryAdmin' &&
           isValidPrimaryAdminClaimCreate(incoming()) &&
-          !exists(/databases/$(database)/documents/system/primaryAdmin) &&
-          existsAfter(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-          getAfter(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'SUPER_ADMIN' &&
-          getAfter(/databases/$(database)/documents/admins/$(request.auth.uid)).data.isActive == true
+          !exists(/databases/$(database)/documents/system/primaryAdmin)
         )
       );
       allow update, delete: if false;

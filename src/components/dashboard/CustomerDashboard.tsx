@@ -28,6 +28,7 @@ import { formatEuros } from '../ui/ConfirmDialog';
 import {
   createCustomerOperation,
   findOrCreateCustomerForUser,
+  formatTxDateDisplay,
   markNotificationsRead,
   subscribeCustomerAccount,
   subscribeCustomerNotifications,
@@ -111,7 +112,7 @@ export function CustomerDashboard() {
 
   useEffect(() => {
     if (!authReady) return;
-    if (!firebaseUser) {
+    if (!firebaseUser || !firebaseUser.emailVerified) {
       navigate('/login');
       return;
     }
@@ -585,7 +586,7 @@ export function CustomerDashboard() {
                               <div className="min-w-0">
                                 <div className="text-sm font-medium truncate">{tx.merchantOrCounterparty}</div>
                                 <div className="text-xs text-neutral-500 truncate">
-                                  {(tx.transactionDate || tx.createdAt).slice(0, 10)} · {tx.description} · <StatusTextBadge status={tx.status} />
+                                  {formatTxDateDisplay(tx)} · {tx.description} · <StatusTextBadge status={tx.status} />
                                 </div>
                               </div>
                             </div>
@@ -669,7 +670,7 @@ export function CustomerDashboard() {
                           <tr key={tx.id} className="hover:bg-stone-50 dark:hover:bg-neutral-800/40">
                             <td className="py-3 px-4 font-mono text-xs">{tx.txCode}</td>
                             <td className="py-3 px-4 font-mono text-xs text-neutral-500 whitespace-nowrap">
-                              {(tx.transactionDate || tx.createdAt).slice(0, 10)}
+                              {formatTxDateDisplay(tx)}
                             </td>
                             <td className="py-3 px-4">
                               <div className="font-medium">{tx.merchantOrCounterparty}</div>
@@ -1013,10 +1014,10 @@ export function CustomerDashboard() {
                   <div className="rounded-2xl bg-white dark:bg-neutral-900 border border-stone-200 dark:border-neutral-800 p-6 space-y-3">
                     <div className="flex items-center gap-2">
                       <ShieldCheck className="h-4 w-4 text-emerald-600" />
-                      <h2 className="font-display font-bold text-base">Google Account Security</h2>
+                      <h2 className="font-display font-bold text-base">Account Security</h2>
                     </div>
                     <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-                      Signed in with verified Google Account <span className="font-mono font-semibold">{account.email}</span>. Account changes and balance updates sync automatically in real time.
+                      Signed in with verified account <span className="font-mono font-semibold">{account.email}</span>. Profile, card controls, and transaction updates are saved automatically to the cloud database.
                     </p>
                   </div>
                 </div>

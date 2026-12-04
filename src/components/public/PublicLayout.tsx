@@ -3,7 +3,7 @@ import { ChevronDown, Menu, Moon, Sun, X } from 'lucide-react';
 import { AppRoute, useApp } from '../../context/AppContext';
 
 export function PublicLayout({ children }: { children: React.ReactNode }) {
-  const { route, navigate, theme, toggleTheme, customerUser } = useApp();
+  const { route, navigate, theme, toggleTheme } = useApp();
   const [openDropdown, setOpenDropdown] = useState<'accounts' | 'services' | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [promoDismissed, setPromoDismissed] = useState(false);
@@ -166,29 +166,10 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
             >
               Help
             </button>
-
-            <button
-              type="button"
-              onClick={() => handleNav(customerUser ? '/dashboard' : '/login')}
-              className={`py-2 hover:text-[#FF5C00] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                route === '/login' || route === '/dashboard'
-                  ? 'underline decoration-[#FF5C00] decoration-2 underline-offset-8'
-                  : ''
-              }`}
-            >
-              {customerUser ? 'Client Area' : 'Customer Area'}
-            </button>
           </nav>
 
-          {/* Zone 3: Single Primary Action (+ Mobile menu trigger) */}
+          {/* Zone 3: Mobile menu trigger */}
           <div className="flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={() => handleNav(customerUser ? '/dashboard' : '/register')}
-              className="hidden sm:inline-flex items-center justify-center px-6 py-2.5 rounded-full bg-[#FF5C00] hover:bg-[#e85300] text-white text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {customerUser ? 'Open Dashboard' : 'Open an account'}
-            </button>
             <button
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
@@ -227,22 +208,6 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
                 {label}
               </button>
             ))}
-            <div className="pt-2 border-t border-white/10 flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={() => handleNav(customerUser ? '/dashboard' : '/login')}
-                className="w-full px-4 py-2.5 rounded-full border border-white/25 text-white text-sm font-semibold"
-              >
-                {customerUser ? 'Open Dashboard' : 'Customer Area Login'}
-              </button>
-              <button
-                type="button"
-                onClick={() => handleNav('/register')}
-                className="w-full px-4 py-2.5 rounded-full bg-[#FF5C00] text-white text-sm font-bold"
-              >
-                Open an account in 5 minutes
-              </button>
-            </div>
           </div>
         )}
       </header>

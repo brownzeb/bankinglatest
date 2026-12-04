@@ -257,13 +257,22 @@ export function HomePage() {
               <p className="text-sm sm:text-base text-neutral-300 mt-3.5 mb-7">
                 Offer open to everyone for €25/year · French FR76 IBAN &amp; local cash access
               </p>
-              <button
-                type="button"
-                onClick={() => navigate('/register')}
-                className="inline-flex items-center justify-center px-8 py-3.5 rounded-full bg-[#FF5C00] hover:bg-[#e85300] text-white font-bold text-sm sm:text-base shadow-lg shadow-[#FF5C00]/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Open an account in 5 minutes
-              </button>
+              <div className="flex flex-wrap items-center justify-center md:justify-start gap-3">
+                <button
+                  type="button"
+                  onClick={() => navigate('/register')}
+                  className="inline-flex items-center justify-center px-8 py-3.5 rounded-full bg-[#FF5C00] hover:bg-[#e85300] text-white font-bold text-sm sm:text-base shadow-lg shadow-[#FF5C00]/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Open an account in 5 minutes
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/login')}
+                  className="inline-flex items-center justify-center px-6 py-3.5 rounded-full border border-white/25 hover:bg-white/10 text-white font-semibold text-sm sm:text-base transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Sign in
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1150,7 +1159,7 @@ const FAQ_ITEMS = [
   {
     cat: 'Account & RIB',
     q: 'How do I open a Nickel account?',
-    a: 'Click "Open an account" from the homepage or navigation, fill in your name, email, phone number, and password, and you will immediately receive your personal NVL-FR account ID and French FR76 IBAN.',
+    a: 'Click "Open an account in 5 minutes" from the homepage, fill in your name, email, phone number, and password, and you will immediately receive your personal NVL-FR account ID and French FR76 IBAN.',
   },
   {
     cat: 'Account & RIB',
@@ -1251,7 +1260,7 @@ export function HelpPage() {
 
 // 7. CONTACT PAGE
 export function ContactPage() {
-  const { apiFetch, pushToast, firebaseUser } = useApp();
+  const { pushToast, firebaseUser } = useApp();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [topic, setTopic] = useState('Account & Card Support');
@@ -1265,14 +1274,7 @@ export function ContactPage() {
     setError('');
     setSubmitting(true);
     try {
-      if (firebaseUser) {
-        await submitSupportInquiry(firebaseUser.uid, { name, email, topic, message });
-      } else {
-        await apiFetch('/api/contact', {
-          method: 'POST',
-          body: JSON.stringify({ name, email, topic, message }),
-        });
-      }
+      await submitSupportInquiry(firebaseUser?.uid || null, { name, email, topic, message });
       setSubmitted(true);
       pushToast('success', 'Support inquiry submitted.');
     } catch (err: any) {

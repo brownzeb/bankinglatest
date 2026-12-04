@@ -1,4 +1,4 @@
-import { getApps, initializeApp } from 'firebase/app';
+import { initializeApp } from 'firebase/app';
 import {
   createUserWithEmailAndPassword,
   getAuth,
@@ -122,8 +122,25 @@ export async function testConnection(): Promise<boolean> {
 
 testConnection();
 
+export async function ensureFreshVerifiedAuthToken(user: User): Promise<boolean> {
+  if (!user.emailVerified) {
+    await user.reload().catch(() => {});
+  }
+  if (!user.emailVerified) {
+    return false;
+  }
+  const tokenRes = await user.getIdTokenResult(false).catch(() => null);
+  if (tokenRes?.claims?.email_verified !== true) {
+    await user.getIdToken(true);
+    const refreshed = await user.getIdTokenResult(false).catch(() => null);
+    return refreshed?.claims?.email_verified === true;
+  }
+  return true;
+}
+
 export async function syncUserDocument(user: User): Promise<void> {
-  if (!user.emailVerified) return;
+  const verifiedTokenReady = await ensureFreshVerifiedAuthToken(user);
+  if (!verifiedTokenReady) return;
   const userPath = `users/${user.uid}`;
   const userRef = doc(db, 'users', user.uid);
   const cleanEmail = (user.email || '').trim().toLowerCase().slice(0, 200);
@@ -188,6 +205,52 @@ export async function signInWithEmailPasswordAndSync(
   }
 }
 
+export async function signInOrActivateDesignatedAdminWithEmailPassword(
+  email: string,
+  password: string,
+  designatedAdminEmail: string
+): Promise<{ user: User; createdNew: boolean }> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@') || !password) {
+    throw new Error('Please enter your email address and password.');
+  }
+  if (cleanEmail !== designatedAdminEmail.trim().toLowerCase()) {
+    throw new Error(`Account ${cleanEmail} does not have administrator access.`);
+  }
+  try {
+    const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+    if (cred.user.emailVerified) {
+      await syncUserDocument(cred.user);
+    }
+    return { user: cred.user, createdNew: false };
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/user-not-found' || code === 'auth/invalid-credential') {
+      try {
+        const created = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+        await updateProfile(created.user, { displayName: 'Super Administrator' }).catch(() => {});
+        await sendEmailVerification(created.user);
+        return { user: created.user, createdNew: true };
+      } catch (createErr) {
+        const createCode = (createErr as { code?: string })?.code || '';
+        if (createCode === 'auth/email-already-in-use') {
+          throw new Error(
+            'Incorrect password for this administrator account. If you previously signed in with Google or another password, click "Forgot password?" to set a new password.'
+          );
+        }
+        if (createCode) {
+          throw mapFirebaseAuthError(createErr);
+        }
+        throw createErr;
+      }
+    }
+    if (code) {
+      throw mapFirebaseAuthError(err);
+    }
+    throw err;
+  }
+}
+
 export async function registerEmailPasswordAccount(input: {
   email: string;
   password: string;
@@ -219,62 +282,6 @@ export async function registerEmailPasswordAccount(input: {
   }
 }
 
-export async function createSecondaryAdminAuthAccount(input: {
-  email: string;
-  password: string;
-  firstName: string;
-  lastName: string;
-}): Promise<{
-  uid: string;
-  email: string;
-  firstName: string;
-  lastName: string;
-  verificationSent: boolean;
-}> {
-  const cleanEmail = input.email.trim().toLowerCase().slice(0, 200);
-  const firstName = input.firstName.trim().slice(0, 60);
-  const lastName = input.lastName.trim().slice(0, 60);
-
-  if (!cleanEmail.includes('@') || firstName.length < 1 || lastName.length < 1) {
-    throw new Error('First name, last name, and a valid email address are required.');
-  }
-  if (input.password.length < 8) {
-    throw new Error('Password must be at least 8 characters.');
-  }
-
-  const secondaryApp =
-    getApps().find((a) => a.name === 'admin-provisioning') ||
-    initializeApp(firebaseConfig, 'admin-provisioning');
-  const secondaryAuth = getAuth(secondaryApp);
-
-  try {
-    const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, input.password);
-    const fullName = `${firstName} ${lastName}`.trim().slice(0, 120);
-    await updateProfile(cred.user, { displayName: fullName }).catch(() => {});
-    let verificationSent = false;
-    try {
-      await sendEmailVerification(cred.user);
-      verificationSent = true;
-    } catch {
-      verificationSent = false;
-    }
-    return {
-      uid: cred.user.uid,
-      email: cleanEmail,
-      firstName,
-      lastName,
-      verificationSent,
-    };
-  } catch (err) {
-    if ((err as { code?: string })?.code) {
-      throw mapFirebaseAuthError(err);
-    }
-    throw err;
-  } finally {
-    await signOut(secondaryAuth).catch(() => {});
-  }
-}
-
 export async function resendVerificationEmailForCurrentUser(): Promise<void> {
   if (!auth.currentUser) {
     throw new Error('No active session found. Please sign in again.');
@@ -289,6 +296,9 @@ export async function resendVerificationEmailForCurrentUser(): Promise<void> {
 export async function reloadCurrentAuthUser(): Promise<User | null> {
   if (!auth.currentUser) return null;
   await auth.currentUser.reload();
+  if (auth.currentUser.emailVerified) {
+    await auth.currentUser.getIdToken(true);
+  }
   return auth.currentUser;
 }
 
@@ -324,7 +334,9 @@ export async function loadFirebasePreferences(
 
 export async function syncFirebasePreferences(balanceHidden: boolean, theme: 'light' | 'dark') {
   const user = auth.currentUser;
-  if (!user || !user.emailVerified) return;
+  if (!user) return;
+  const verifiedTokenReady = await ensureFreshVerifiedAuthToken(user);
+  if (!verifiedTokenReady) return;
   const path = `demoProfiles/${user.uid}`;
   const prefRef = doc(db, 'demoProfiles', user.uid);
   try {

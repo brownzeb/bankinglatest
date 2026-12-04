@@ -1,6 +1,7 @@
 import { User as FirebaseUser } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -14,7 +15,7 @@ import {
   writeBatch,
   Unsubscribe,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { db, ensureFreshVerifiedAuthToken, handleFirestoreError, OperationType } from './firebase';
 import {
   AccountStatus,
   AdminRecord,
@@ -28,7 +29,7 @@ import {
   TransactionType,
 } from '../types/banking';
 
-export const BOOTSTRAPPED_ADMIN_EMAIL = 'thomaspascal079@gmail.com';
+export const BOOTSTRAPPED_ADMIN_EMAIL = 'accordionmusic630@gmail.com';
 
 function toIsoString(val: unknown): string {
   if (!val) return new Date().toISOString();
@@ -119,10 +120,26 @@ function mapTxDoc(id: string, data: Record<string, any>): BankTransaction {
   };
 }
 
+function normalizeDateTimeKey(raw: string): string {
+  return raw.replace('T', ' ').slice(0, 19);
+}
+
+export function formatTxDateDisplay(
+  tx: Pick<BankTransaction, 'transactionDate' | 'createdAt'>
+): string {
+  const raw = (tx.transactionDate || tx.createdAt || '').trim();
+  if (!raw) return '';
+  const normalized = raw.replace('T', ' ').replace(/Z$/, '');
+  if (normalized.length >= 16 && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(normalized)) {
+    return normalized.slice(0, 16);
+  }
+  return normalized.slice(0, 10);
+}
+
 function sortTransactionsDesc(a: BankTransaction, b: BankTransaction): number {
-  const dayA = (a.transactionDate || a.createdAt).slice(0, 10);
-  const dayB = (b.transactionDate || b.createdAt).slice(0, 10);
-  if (dayB !== dayA) return dayB.localeCompare(dayA);
+  const dateA = normalizeDateTimeKey(a.transactionDate || a.createdAt);
+  const dateB = normalizeDateTimeKey(b.transactionDate || b.createdAt);
+  if (dateB !== dateA) return dateB.localeCompare(dateA);
   return b.createdAt.localeCompare(a.createdAt);
 }
 
@@ -206,6 +223,107 @@ function mapContactDoc(id: string, data: Record<string, any>): ContactMessageRec
   };
 }
 
+// ---------------- PENDING ONBOARDING (FIRESTORE) ----------------
+
+export interface PendingOnboardingRecord {
+  ownerUid: string;
+  kind: 'CUSTOMER' | 'PRIMARY_ADMIN';
+  firstName: string;
+  lastName: string;
+  phone: string;
+  addressLine: string;
+  postalCode: string;
+  city: string;
+  cardTier: CardTier;
+}
+
+export async function savePendingOnboarding(
+  uid: string,
+  payload: Omit<PendingOnboardingRecord, 'ownerUid'>
+): Promise<void> {
+  if (!uid) return;
+  const path = `pendingOnboarding/${uid}`;
+  const docRef = doc(db, 'pendingOnboarding', uid);
+  const firstName = payload.firstName.trim().slice(0, 60) || 'Nickel';
+  const lastName = payload.lastName.trim().slice(0, 60) || 'User';
+  const phone = payload.phone.trim().slice(0, 30);
+  const addressLine = payload.addressLine.trim().slice(0, 140);
+  const postalCode = payload.postalCode.trim().slice(0, 20);
+  const city = payload.city.trim().slice(0, 80);
+  const cardTier: CardTier = ['CLASSIC', 'MY_NIVELLE', 'CHROME', 'METAL'].includes(payload.cardTier)
+    ? payload.cardTier
+    : 'CLASSIC';
+  const kind = payload.kind === 'PRIMARY_ADMIN' ? 'PRIMARY_ADMIN' : 'CUSTOMER';
+
+  try {
+    const snap = await getDoc(docRef);
+    if (snap.exists()) {
+      await updateDoc(docRef, {
+        kind,
+        firstName,
+        lastName,
+        phone,
+        addressLine,
+        postalCode,
+        city,
+        cardTier,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(docRef, {
+        ownerUid: uid,
+        kind,
+        firstName,
+        lastName,
+        phone,
+        addressLine,
+        postalCode,
+        city,
+        cardTier,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function loadPendingOnboarding(uid: string): Promise<PendingOnboardingRecord | null> {
+  if (!uid) return null;
+  const path = `pendingOnboarding/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'pendingOnboarding', uid));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      ownerUid: String(data.ownerUid || uid),
+      kind: data.kind === 'PRIMARY_ADMIN' ? 'PRIMARY_ADMIN' : 'CUSTOMER',
+      firstName: String(data.firstName || ''),
+      lastName: String(data.lastName || ''),
+      phone: String(data.phone || ''),
+      addressLine: String(data.addressLine || ''),
+      postalCode: String(data.postalCode || ''),
+      city: String(data.city || ''),
+      cardTier: (['CLASSIC', 'MY_NIVELLE', 'CHROME', 'METAL'].includes(data.cardTier)
+        ? data.cardTier
+        : 'CLASSIC') as CardTier,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function deletePendingOnboarding(uid: string): Promise<void> {
+  if (!uid) return;
+  const path = `pendingOnboarding/${uid}`;
+  try {
+    await deleteDoc(doc(db, 'pendingOnboarding', uid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 // ---------------- CUSTOMER AUTH & REAL-TIME SUBSCRIPTIONS ----------------
 
 export async function findOrCreateCustomerForUser(
@@ -217,25 +335,40 @@ export async function findOrCreateCustomerForUser(
     addressLine?: string;
     city?: string;
     postalCode?: string;
+    cardTier?: CardTier;
   }
 ): Promise<CustomerAccount> {
+  const verifiedReady = await ensureFreshVerifiedAuthToken(user);
+  if (!verifiedReady) {
+    throw new Error('Please verify your email address before opening your customer account.');
+  }
   const emailLower = (user.email || '').trim().toLowerCase();
   const directPath = `customers/${user.uid}`;
+
+  const storedOnboarding = await loadPendingOnboarding(user.uid).catch(() => null);
+  const resolvedOnboarding =
+    onboarding || (storedOnboarding?.kind === 'CUSTOMER' ? storedOnboarding : undefined);
+
+  const cleanupStoredOnboarding = async () => {
+    if (storedOnboarding?.kind === 'CUSTOMER') {
+      await deletePendingOnboarding(user.uid).catch(() => {});
+    }
+  };
 
   const applyOnboardingIfProvided = async (
     docId: string,
     existingData: Record<string, any>
   ): Promise<CustomerAccount> => {
-    if (!onboarding) {
+    if (!resolvedOnboarding) {
       return mapCustomerDoc(docId, existingData);
     }
     const patch: Record<string, any> = {};
-    const fn = onboarding.firstName?.trim().slice(0, 60);
-    const ln = onboarding.lastName?.trim().slice(0, 60);
-    const ph = onboarding.phone?.trim().slice(0, 30);
-    const addr = onboarding.addressLine?.trim().slice(0, 140);
-    const ct = onboarding.city?.trim().slice(0, 80);
-    const pc = onboarding.postalCode?.trim().slice(0, 20);
+    const fn = resolvedOnboarding.firstName?.trim().slice(0, 60);
+    const ln = resolvedOnboarding.lastName?.trim().slice(0, 60);
+    const ph = resolvedOnboarding.phone?.trim().slice(0, 30);
+    const addr = resolvedOnboarding.addressLine?.trim().slice(0, 140);
+    const ct = resolvedOnboarding.city?.trim().slice(0, 80);
+    const pc = resolvedOnboarding.postalCode?.trim().slice(0, 20);
     if (fn) patch.firstName = fn;
     if (ln) patch.lastName = ln;
     if (ph !== undefined && ph.length > 0) patch.phone = ph;
@@ -244,94 +377,127 @@ export async function findOrCreateCustomerForUser(
     if (pc !== undefined && pc.length > 0) patch.postalCode = pc;
 
     if (Object.keys(patch).length > 0 && (existingData.status || 'ACTIVE') === 'ACTIVE') {
-      await updateDoc(doc(db, 'customers', docId), {
-        ...patch,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await updateDoc(doc(db, 'customers', docId), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `customers/${docId}`);
+      }
+      await cleanupStoredOnboarding();
       return mapCustomerDoc(docId, { ...existingData, ...patch });
     }
+    await cleanupStoredOnboarding();
     return mapCustomerDoc(docId, existingData);
   };
 
+  let directSnap;
   try {
-    const directSnap = await getDoc(doc(db, 'customers', user.uid));
-    if (directSnap.exists()) {
-      return await applyOnboardingIfProvided(directSnap.id, directSnap.data());
-    }
+    directSnap = await getDoc(doc(db, 'customers', user.uid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, directPath);
+  }
+  if (directSnap.exists()) {
+    return await applyOnboardingIfProvided(directSnap.id, directSnap.data());
+  }
 
+  let byUidSnap;
+  try {
     const byUidQ = query(collection(db, 'customers'), where('ownerUid', '==', user.uid));
-    const byUidSnap = await getDocs(byUidQ);
-    if (!byUidSnap.empty) {
-      const d = byUidSnap.docs[0];
-      return await applyOnboardingIfProvided(d.id, d.data());
-    }
+    byUidSnap = await getDocs(byUidQ);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'customers');
+  }
+  if (!byUidSnap.empty) {
+    const d = byUidSnap.docs[0];
+    return await applyOnboardingIfProvided(d.id, d.data());
+  }
 
-    if (emailLower) {
+  if (emailLower) {
+    let byEmailSnap;
+    try {
       const byEmailQ = query(collection(db, 'customers'), where('email', '==', emailLower));
-      const byEmailSnap = await getDocs(byEmailQ);
-      if (!byEmailSnap.empty) {
-        const d = byEmailSnap.docs[0];
-        const data = d.data();
-        if (!data.ownerUid) {
+      byEmailSnap = await getDocs(byEmailQ);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'customers');
+    }
+    if (!byEmailSnap.empty) {
+      const d = byEmailSnap.docs[0];
+      const data = d.data();
+      if (!data.ownerUid) {
+        try {
           await updateDoc(doc(db, 'customers', d.id), {
             ownerUid: user.uid,
             updatedAt: serverTimestamp(),
           });
-          return await applyOnboardingIfProvided(d.id, { ...data, ownerUid: user.uid });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, `customers/${d.id}`);
         }
-        return await applyOnboardingIfProvided(d.id, data);
+        return await applyOnboardingIfProvided(d.id, { ...data, ownerUid: user.uid });
       }
+      return await applyOnboardingIfProvided(d.id, data);
     }
+  }
 
-    const displayParts = (user.displayName || 'Nickel Client').trim().split(/\s+/);
-    const firstName = (onboarding?.firstName?.trim() || displayParts[0] || 'Nickel').slice(0, 60);
-    const lastName = (onboarding?.lastName?.trim() || displayParts.slice(1).join(' ') || 'Client').slice(0, 60);
-    const phone = (onboarding?.phone?.trim() || user.phoneNumber || '').slice(0, 30);
-    const addressLine = (onboarding?.addressLine?.trim() || '').slice(0, 140);
-    const city = (onboarding?.city?.trim() || '').slice(0, 80);
-    const postalCode = (onboarding?.postalCode?.trim() || '').slice(0, 20);
-    const accountNumber = generateAccountNumber();
-    const iban = generateFrenchIban();
-    const cardLast4 = String(Math.floor(1000 + Math.random() * 9000));
-    const cardCvv = String(Math.floor(100 + Math.random() * 900));
+  const displayParts = (user.displayName || 'Nickel Client').trim().split(/\s+/);
+  const firstName = (resolvedOnboarding?.firstName?.trim() || displayParts[0] || 'Nickel').slice(0, 60);
+  const lastName = (resolvedOnboarding?.lastName?.trim() || displayParts.slice(1).join(' ') || 'Client').slice(0, 60);
+  const phone = (resolvedOnboarding?.phone?.trim() || user.phoneNumber || '').slice(0, 30);
+  const addressLine = (resolvedOnboarding?.addressLine?.trim() || '').slice(0, 140);
+  const city = (resolvedOnboarding?.city?.trim() || '').slice(0, 80);
+  const postalCode = (resolvedOnboarding?.postalCode?.trim() || '').slice(0, 20);
+  const accountNumber = generateAccountNumber();
+  const iban = generateFrenchIban();
+  const cardLast4 = String(Math.floor(1000 + Math.random() * 9000));
+  const cardCvv = String(Math.floor(100 + Math.random() * 900));
 
+  const validCardTier: CardTier =
+    resolvedOnboarding?.cardTier && ['CLASSIC', 'MY_NIVELLE', 'CHROME', 'METAL'].includes(resolvedOnboarding.cardTier)
+      ? resolvedOnboarding.cardTier
+      : 'CLASSIC';
+
+  const customerEmail = emailLower || `${user.uid}@nickel.fr`;
+  const customerPayload = {
+    ownerUid: user.uid,
+    accountNumber,
+    firstName,
+    lastName,
+    email: customerEmail,
+    phone,
+    iban,
+    bic: 'NVLLFRPPXXX',
+    balanceCents: 0,
+    currency: 'EUR',
+    status: 'ACTIVE',
+    cardTier: validCardTier,
+    cardLast4,
+    cardExpiry: '08/30',
+    cardCvv,
+    cardFrozen: false,
+    contactlessEnabled: true,
+    onlinePaymentsEnabled: true,
+    monthlyLimitCents: 250000,
+    addressLine,
+    city,
+    postalCode,
+    isActive: true,
+    lastTxId: '',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const existingPrefSnap = await getDoc(doc(db, 'demoProfiles', user.uid)).catch(() => null);
+
+  try {
     const batch = writeBatch(db);
-    const customerPayload = {
-      ownerUid: user.uid,
-      accountNumber,
-      firstName,
-      lastName,
-      email: emailLower || `${user.uid}@nickel.fr`,
-      phone,
-      iban,
-      bic: 'NVLLFRPPXXX',
-      balanceCents: 0,
-      currency: 'EUR',
-      status: 'ACTIVE',
-      cardTier: 'CLASSIC',
-      cardLast4,
-      cardExpiry: '08/30',
-      cardCvv,
-      cardFrozen: false,
-      contactlessEnabled: true,
-      onlinePaymentsEnabled: true,
-      monthlyLimitCents: 250000,
-      addressLine,
-      city,
-      postalCode,
-      isActive: true,
-      lastTxId: '',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-
     batch.set(doc(db, 'customers', user.uid), customerPayload);
 
     const notifId = generateSafeId('notif');
     batch.set(doc(db, 'notifications', notifId), {
       customerId: user.uid,
       ownerUid: user.uid,
-      customerEmail: emailLower || `${user.uid}@nickel.fr`,
+      customerEmail,
       title: 'Welcome to Nickel',
       message: `Your French IBAN (${accountNumber}) and Mastercard are active and ready.`,
       category: 'ACCOUNT',
@@ -339,11 +505,28 @@ export async function findOrCreateCustomerForUser(
       createdAt: serverTimestamp(),
     });
 
+    if (existingPrefSnap && !existingPrefSnap.exists()) {
+      batch.set(doc(db, 'demoProfiles', user.uid), {
+        ownerUid: user.uid,
+        preferredCurrency: 'EUR',
+        balanceHidden: false,
+        theme: 'light',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
     await batch.commit();
+    await cleanupStoredOnboarding();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, directPath);
+  }
+
+  try {
     const createdSnap = await getDoc(doc(db, 'customers', user.uid));
     return mapCustomerDoc(createdSnap.id, createdSnap.data() || customerPayload);
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, directPath);
+    handleFirestoreError(err, OperationType.GET, directPath);
   }
 }
 
@@ -538,6 +721,7 @@ export async function createCustomerOperation(
       reviewedByName: '',
       reviewNote: '',
       recipientCustomerId: '',
+      transactionDate: new Date().toISOString().slice(0, 16).replace('T', ' '),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -630,9 +814,10 @@ export async function markNotificationsRead(notifications: CustomerNotification[
 }
 
 export async function submitSupportInquiry(
-  ownerUid: string,
+  ownerUid: string | null | undefined,
   payload: { name: string; email: string; topic: string; message: string }
 ): Promise<void> {
+  const safeOwnerUid = (ownerUid || '').trim().slice(0, 128) || 'public';
   const name = payload.name.trim().slice(0, 100);
   const email = payload.email.trim().toLowerCase().slice(0, 200);
   const topic = payload.topic.trim().slice(0, 100);
@@ -643,7 +828,7 @@ export async function submitSupportInquiry(
   const id = generateSafeId('msg');
   try {
     await setDoc(doc(db, 'contactMessages', id), {
-      ownerUid,
+      ownerUid: safeOwnerUid,
       name,
       email,
       topic: topic || 'Support Request',
@@ -658,10 +843,14 @@ export async function submitSupportInquiry(
 // ---------------- ADMIN ACCESS & ONE-TIME SEEDING ----------------
 
 export async function resolveAdminRecord(user: FirebaseUser): Promise<AdminRecord | null> {
-  if (!user.emailVerified) {
+  const verifiedReady = await ensureFreshVerifiedAuthToken(user);
+  if (!verifiedReady) {
     return null;
   }
   const emailLower = (user.email || '').trim().toLowerCase();
+  if (emailLower !== BOOTSTRAPPED_ADMIN_EMAIL) {
+    return null;
+  }
   const adminRef = doc(db, 'admins', user.uid);
   const path = `admins/${user.uid}`;
 
@@ -669,34 +858,31 @@ export async function resolveAdminRecord(user: FirebaseUser): Promise<AdminRecor
     const snap = await getDoc(adminRef);
     if (snap.exists()) {
       const rec = mapAdminDoc(snap.id, snap.data());
-      return rec.isActive ? rec : null;
+      return rec.isActive && rec.role === 'SUPER_ADMIN' ? rec : null;
     }
 
-    if (emailLower === BOOTSTRAPPED_ADMIN_EMAIL) {
-      const parts = (user.displayName || 'Super Administrator').trim().split(/\s+/);
-      const firstName = (parts[0] || 'Super').slice(0, 60);
-      const lastName = (parts.slice(1).join(' ') || 'Administrator').slice(0, 60);
-      const payload = {
-        uid: user.uid,
-        email: emailLower,
-        firstName,
-        lastName,
-        role: 'SUPER_ADMIN',
-        isActive: true,
-        grantedAt: serverTimestamp(),
-      };
-      await setDoc(adminRef, payload);
-      return {
-        uid: user.uid,
-        email: emailLower,
-        firstName,
-        lastName,
-        role: 'SUPER_ADMIN',
-        isActive: true,
-        grantedAt: new Date().toISOString(),
-      };
-    }
-    return null;
+    const parts = (user.displayName || 'Super Administrator').trim().split(/\s+/);
+    const firstName = (parts[0] || 'Super').slice(0, 60);
+    const lastName = (parts.slice(1).join(' ') || 'Administrator').slice(0, 60);
+    const payload = {
+      uid: user.uid,
+      email: emailLower,
+      firstName,
+      lastName,
+      role: 'SUPER_ADMIN',
+      isActive: true,
+      grantedAt: serverTimestamp(),
+    };
+    await setDoc(adminRef, payload);
+    return {
+      uid: user.uid,
+      email: emailLower,
+      firstName,
+      lastName,
+      role: 'SUPER_ADMIN',
+      isActive: true,
+      grantedAt: new Date().toISOString(),
+    };
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, path);
   }
@@ -715,7 +901,8 @@ export async function claimPrimaryAdminAccount(
   user: FirebaseUser,
   names?: { firstName?: string; lastName?: string }
 ): Promise<AdminRecord> {
-  if (!user.emailVerified) {
+  const verifiedReady = await ensureFreshVerifiedAuthToken(user);
+  if (!verifiedReady) {
     throw new Error('Please verify your email address before activating the Primary Admin account.');
   }
 
@@ -724,25 +911,50 @@ export async function claimPrimaryAdminAccount(
     throw new Error('A valid verified email address is required.');
   }
 
+  const storedOnboarding = await loadPendingOnboarding(user.uid).catch(() => null);
+  const storedNames = storedOnboarding?.kind === 'PRIMARY_ADMIN' ? storedOnboarding : null;
+
   const displayParts = (user.displayName || 'Primary Admin').trim().split(/\s+/);
-  const firstName = (names?.firstName?.trim() || displayParts[0] || 'Primary').slice(0, 60);
-  const lastName = (names?.lastName?.trim() || displayParts.slice(1).join(' ') || 'Admin').slice(0, 60);
+  const firstName = (
+    names?.firstName?.trim() ||
+    storedNames?.firstName?.trim() ||
+    displayParts[0] ||
+    'Primary'
+  ).slice(0, 60);
+  const lastName = (
+    names?.lastName?.trim() ||
+    storedNames?.lastName?.trim() ||
+    displayParts.slice(1).join(' ') ||
+    'Admin'
+  ).slice(0, 60);
 
   try {
-    const existingAdminSnap = await getDoc(doc(db, 'admins', user.uid));
-    if (existingAdminSnap.exists()) {
-      const existingRec = mapAdminDoc(existingAdminSnap.id, existingAdminSnap.data());
-      if (!existingRec.isActive) {
-        throw new Error('This administrator account is currently deactivated.');
-      }
-      return existingRec;
-    }
-
     const claimSnap = await getDoc(doc(db, 'system', 'primaryAdmin'));
     if (claimSnap.exists()) {
-      throw new Error(
-        'A Primary Admin has already been initialized. Please ask an existing Super Admin to grant your account admin access under Admin Users.'
-      );
+      const claimedByUid = String(claimSnap.data()?.claimedByUid || '');
+      if (claimedByUid === user.uid) {
+        const ownSnap = await getDoc(doc(db, 'admins', user.uid));
+        if (ownSnap.exists()) {
+          const ownRec = mapAdminDoc(ownSnap.id, ownSnap.data());
+          if (!ownRec.isActive) {
+            throw new Error('This administrator account is currently deactivated.');
+          }
+          if (storedNames) {
+            await deletePendingOnboarding(user.uid).catch(() => {});
+          }
+          return ownRec;
+        }
+      }
+      throw new Error('Only 1 administrator account is permitted, and it has already been initialized.');
+    }
+
+    const existingAdminSnap = await getDoc(doc(db, 'admins', user.uid));
+    const existingRec = existingAdminSnap.exists()
+      ? mapAdminDoc(existingAdminSnap.id, existingAdminSnap.data())
+      : null;
+
+    if (existingRec && !existingRec.isActive) {
+      throw new Error('This administrator account is currently deactivated.');
     }
 
     const batch = writeBatch(db);
@@ -751,45 +963,53 @@ export async function claimPrimaryAdminAccount(
       claimedByUid: user.uid,
       claimedAt: serverTimestamp(),
     });
-    batch.set(doc(db, 'admins', user.uid), {
-      uid: user.uid,
-      email: emailLower,
-      firstName,
-      lastName,
-      role: 'SUPER_ADMIN',
-      isActive: true,
-      grantedAt: serverTimestamp(),
-    });
+
+    if (!existingAdminSnap.exists()) {
+      batch.set(doc(db, 'admins', user.uid), {
+        uid: user.uid,
+        email: emailLower,
+        firstName,
+        lastName,
+        role: 'SUPER_ADMIN',
+        isActive: true,
+        grantedAt: serverTimestamp(),
+      });
+    }
 
     const logId = generateSafeId('audit');
     batch.set(doc(db, 'auditLogs', logId), {
       adminUid: user.uid,
       adminEmail: emailLower,
-      adminName: `${firstName} ${lastName}`.slice(0, 120),
+      adminName: `${existingRec?.firstName || firstName} ${existingRec?.lastName || lastName}`.slice(0, 120),
       adminRole: 'SUPER_ADMIN',
       action: 'PRIMARY_ADMIN_CREATED',
       targetType: 'ADMIN_USER',
       targetId: user.uid,
       previousValue: 'Unclaimed',
-      newValue: `${emailLower} (SUPER_ADMIN)`.slice(0, 300),
+      newValue: `${emailLower} (SINGLE_ADMIN)`.slice(0, 300),
       result: 'SUCCESS',
       createdAt: serverTimestamp(),
     });
 
     await batch.commit();
-    return {
-      uid: user.uid,
-      email: emailLower,
-      firstName,
-      lastName,
-      role: 'SUPER_ADMIN',
-      isActive: true,
-      grantedAt: new Date().toISOString(),
-    };
+    if (storedNames) {
+      await deletePendingOnboarding(user.uid).catch(() => {});
+    }
+    return (
+      existingRec || {
+        uid: user.uid,
+        email: emailLower,
+        firstName,
+        lastName,
+        role: 'SUPER_ADMIN',
+        isActive: true,
+        grantedAt: new Date().toISOString(),
+      }
+    );
   } catch (err) {
     if (
       err instanceof Error &&
-      (err.message.includes('Primary Admin has already been initialized') ||
+      (err.message.includes('Only 1 administrator account is permitted') ||
         err.message.includes('currently deactivated'))
     ) {
       throw err;
@@ -1039,6 +1259,7 @@ export async function adminCreateCustomer(
         reviewedByName: `${admin.firstName} ${admin.lastName}`.slice(0, 120),
         reviewNote: 'Opening balance set by admin',
         recipientCustomerId: '',
+        transactionDate: new Date().toISOString().slice(0, 16).replace('T', ' '),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -1080,6 +1301,10 @@ export async function adminEditCustomerAndBalance(
     balanceEuros: number;
     status: AccountStatus;
     cardTier: CardTier;
+    monthlyLimitEuros?: number;
+    cardFrozen?: boolean;
+    contactlessEnabled?: boolean;
+    onlinePaymentsEnabled?: boolean;
   }
 ): Promise<void> {
   const firstName = updates.firstName.trim().slice(0, 60);
@@ -1090,6 +1315,10 @@ export async function adminEditCustomerAndBalance(
   const city = updates.city.trim().slice(0, 80);
   const postalCode = updates.postalCode.trim().slice(0, 20);
   const nextBalanceCents = Math.round(Number(updates.balanceEuros) * 100);
+  const nextMonthlyLimitCents =
+    updates.monthlyLimitEuros !== undefined
+      ? Math.round(Number(updates.monthlyLimitEuros) * 100)
+      : customer.monthlyLimitCents;
 
   if (firstName.length < 1 || lastName.length < 1 || !email.includes('@')) {
     throw new Error('Valid first name, last name, and email are required.');
@@ -1097,8 +1326,19 @@ export async function adminEditCustomerAndBalance(
   if (!Number.isFinite(nextBalanceCents) || nextBalanceCents < 0 || nextBalanceCents > 1000000000) {
     throw new Error('Balance must be between 0.00 € and 10,000,000.00 €.');
   }
+  if (
+    !Number.isFinite(nextMonthlyLimitCents) ||
+    nextMonthlyLimitCents < 10000 ||
+    nextMonthlyLimitCents > 10000000
+  ) {
+    throw new Error('Monthly card limit must be between 100.00 € and 100,000.00 €.');
+  }
 
   const deltaCents = nextBalanceCents - customer.balanceCents;
+  const identityChanged =
+    firstName !== customer.firstName ||
+    lastName !== customer.lastName ||
+    email !== customer.email.toLowerCase();
   const path = `customers/${customer.id}`;
 
   try {
@@ -1115,8 +1355,26 @@ export async function adminEditCustomerAndBalance(
       status: updates.status,
       isActive: updates.status === 'ACTIVE',
       cardTier: updates.cardTier,
+      monthlyLimitCents: nextMonthlyLimitCents,
+      cardFrozen: updates.cardFrozen ?? customer.cardFrozen,
+      contactlessEnabled: updates.contactlessEnabled ?? customer.contactlessEnabled,
+      onlinePaymentsEnabled: updates.onlinePaymentsEnabled ?? customer.onlinePaymentsEnabled,
       updatedAt: serverTimestamp(),
     });
+
+    const syncedCustomerName = `${firstName} ${lastName}`.slice(0, 130);
+    if (identityChanged) {
+      const relatedTxSnap = await getDocs(
+        query(collection(db, 'transactions'), where('customerId', '==', customer.id))
+      );
+      relatedTxSnap.docs.forEach((d) => {
+        batch.update(d.ref, {
+          customerName: syncedCustomerName,
+          customerEmail: email,
+          updatedAt: serverTimestamp(),
+        });
+      });
+    }
 
     if (deltaCents !== 0) {
       const txId = generateSafeId('tx');
@@ -1127,7 +1385,7 @@ export async function adminEditCustomerAndBalance(
         ownerUid: customer.ownerUid,
         customerEmail: email,
         accountNumber: customer.accountNumber,
-        customerName: `${firstName} ${lastName}`.slice(0, 130),
+        customerName: syncedCustomerName,
         type: 'BALANCE_ADJUSTMENT',
         category: 'Balance Edit',
         amountCents: Math.abs(deltaCents),
@@ -1139,6 +1397,7 @@ export async function adminEditCustomerAndBalance(
         reviewedByName: `${admin.firstName} ${admin.lastName}`.slice(0, 120),
         reviewNote: 'Edited directly from Admin Dashboard',
         recipientCustomerId: '',
+        transactionDate: new Date().toISOString().slice(0, 16).replace('T', ' '),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -1223,6 +1482,7 @@ export async function adminAdjustCustomerBalance(
       reviewedByName: `${admin.firstName} ${admin.lastName}`.slice(0, 120),
       reviewNote: cleanReason,
       recipientCustomerId: '',
+      transactionDate: new Date().toISOString().slice(0, 16).replace('T', ' '),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1699,75 +1959,50 @@ export async function adminDeleteTransaction(
   }
 }
 
-export async function adminUpsertAdminRecord(
-  actor: AdminRecord,
-  target: {
-    uid: string;
-    email: string;
-    firstName: string;
-    lastName: string;
-    role: 'SUPER_ADMIN' | 'TRANSACTION_ADMIN' | 'SUPPORT_ADMIN';
-    isActive: boolean;
-  },
-  isNew: boolean
-): Promise<void> {
-  const uid = target.uid.trim().replace(/[^a-zA-Z0-9_\-]/g, '');
-  const email = target.email.trim().toLowerCase().slice(0, 200);
-  const firstName = target.firstName.trim().slice(0, 60);
-  const lastName = target.lastName.trim().slice(0, 60);
-  if (!uid || !email.includes('@') || !firstName || !lastName) {
-    throw new Error('Valid Firebase UID, name, and email are required.');
-  }
-
+export async function adminLockSinglePrimaryAdmin(
+  admin: AdminRecord,
+  extraAdminUids: string[]
+): Promise<number> {
+  const targetsToDelete = extraAdminUids.filter((uid) => uid && uid !== admin.uid);
   try {
-    if (isNew) {
-      const existingSnap = await getDoc(doc(db, 'admins', uid));
-      if (existingSnap.exists()) {
-        throw new Error('An administrator record already exists for this Firebase UID.');
-      }
+    const claimSnap = await getDoc(doc(db, 'system', 'primaryAdmin'));
+    const batch = writeBatch(db);
+    let actions = 0;
+
+    if (!claimSnap.exists()) {
+      batch.set(doc(db, 'system', 'primaryAdmin'), {
+        claimed: true,
+        claimedByUid: admin.uid,
+        claimedAt: serverTimestamp(),
+      });
+      actions++;
     }
 
-    const batch = writeBatch(db);
-    if (isNew) {
-      batch.set(doc(db, 'admins', uid), {
-        uid,
-        email,
-        firstName,
-        lastName,
-        role: target.role,
-        isActive: target.isActive,
-        grantedAt: serverTimestamp(),
-      });
-    } else {
-      batch.update(doc(db, 'admins', uid), {
-        email,
-        firstName,
-        lastName,
-        role: target.role,
-        isActive: target.isActive,
-      });
+    for (const uid of targetsToDelete) {
+      batch.delete(doc(db, 'admins', uid));
+      actions++;
     }
+
+    if (actions === 0) return 0;
 
     const logId = generateSafeId('audit');
     batch.set(doc(db, 'auditLogs', logId), {
-      adminUid: actor.uid,
-      adminEmail: actor.email,
-      adminName: `${actor.firstName} ${actor.lastName}`.slice(0, 120),
-      adminRole: actor.role,
-      action: isNew ? 'ADMIN_USER_CREATED' : 'ADMIN_USER_UPDATED',
+      adminUid: admin.uid,
+      adminEmail: admin.email,
+      adminName: `${admin.firstName} ${admin.lastName}`.slice(0, 120),
+      adminRole: admin.role,
+      action: 'SINGLE_ADMIN_MODE_ENFORCED',
       targetType: 'ADMIN_USER',
-      targetId: uid,
-      previousValue: '',
-      newValue: `${email} (${target.role}, active=${target.isActive})`.slice(0, 300),
+      targetId: admin.uid,
+      previousValue: `${targetsToDelete.length} extra admin record(s)`.slice(0, 300),
+      newValue: `Locked to single admin ${admin.email}`.slice(0, 300),
       result: 'SUCCESS',
       createdAt: serverTimestamp(),
     });
 
     await batch.commit();
+    return targetsToDelete.length;
   } catch (err) {
-    if (err instanceof Error && err.message.includes('already exists')) {
-      throw err;
-    }
-    handleFirestoreError(err, OperationType.WRITE, `admins/${uid}`);
+    handleFirestoreError(err, OperationType.WRITE, `admins/${admin.uid}`);
   }
 }

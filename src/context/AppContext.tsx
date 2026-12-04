@@ -2,10 +2,12 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import {
   auth,
+  ensureFreshVerifiedAuthToken,
   loadFirebasePreferences,
   signOutFirebase,
   syncFirebasePreferences,
 } from '../lib/firebase';
+import { resolveAdminRecord } from '../lib/firestoreService';
 import { AdminRecord, AuthUser, CustomerAccount } from '../types/banking';
 
 export type AppRoute =
@@ -47,10 +49,6 @@ interface AppContextValue {
   toasts: ToastMessage[];
   pushToast: (type: ToastMessage['type'], text: string) => void;
   dismissToast: (id: number) => void;
-  apiFetch: <T = any>(
-    url: string,
-    options?: RequestInit & { token?: string | null }
-  ) => Promise<T>;
 }
 
 const VALID_ROUTES: AppRoute[] = [
@@ -102,7 +100,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [theme]);
 
   useEffect(() => {
+    let active = true;
     const unsub = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
       setFirebaseUser(user);
       if (!user) {
         setCustomerAccount(null);
@@ -111,20 +111,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setAuthReady(true);
         return;
       }
+      setAdminRecord(null);
       if (user.emailVerified) {
         try {
-          const prefs = await loadFirebasePreferences(user.uid);
+          const verifiedReady = await ensureFreshVerifiedAuthToken(user).catch(() => false);
+          if (!active || !verifiedReady) {
+            if (active) setAuthReady(true);
+            return;
+          }
+          const [prefs, adm] = await Promise.all([
+            loadFirebasePreferences(user.uid).catch(() => null),
+            resolveAdminRecord(user).catch(() => null),
+          ]);
+          if (!active) return;
           if (prefs) {
             setTheme(prefs.theme);
             setBalanceHidden(prefs.balanceHidden);
           }
+          if (adm) {
+            setAdminRecord(adm);
+          }
         } catch {
-          // Non-fatal if preference doc doesn't exist yet
+          // Non-fatal if preference or admin doc doesn't exist yet
         }
       }
-      setAuthReady(true);
+      if (active) {
+        setAuthReady(true);
+      }
     });
-    return () => unsub();
+    return () => {
+      active = false;
+      unsub();
+    };
   }, []);
 
   const navigate = useCallback((to: AppRoute) => {
@@ -174,39 +192,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }, 4500);
   }, []);
 
-  const apiFetch = useCallback(
-    async <T = any>(
-      url: string,
-      options: RequestInit & { token?: string | null } = {}
-    ): Promise<T> => {
-      const { token, headers, ...rest } = options;
-      const mergedHeaders: Record<string, string> = {
-        'Content-Type': 'application/json',
-        ...(headers as Record<string, string> | undefined),
-      };
-      if (token) {
-        mergedHeaders.Authorization = `Bearer ${token}`;
-      }
-      const res = await fetch(url, {
-        ...rest,
-        headers: mergedHeaders,
-      });
-
-      const contentType = res.headers.get('content-type') || '';
-      if (contentType.includes('text/csv')) {
-        if (!res.ok) throw new Error('Export failed');
-        return (await res.text()) as unknown as T;
-      }
-
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || `Request failed (${res.status})`);
-      }
-      return data as T;
-    },
-    []
-  );
-
   const customerUser: AuthUser | null = customerAccount
     ? {
         id: customerAccount.id,
@@ -218,7 +203,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         isActive: customerAccount.isActive,
         createdAt: customerAccount.createdAt,
       }
-    : firebaseUser
+    : firebaseUser && firebaseUser.emailVerified && !adminRecord
     ? {
         id: firebaseUser.uid,
         email: firebaseUser.email || '',
@@ -251,7 +236,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         toasts,
         pushToast,
         dismissToast,
-        apiFetch,
       }}
     >
       {children}
