@@ -1268,15 +1268,25 @@ export function HelpPage() {
             .
           </p>
         </div>
-        <a
-          href={getWhatsAppSupportUrl()}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1fb858] text-neutral-950 font-bold text-sm transition-colors whitespace-nowrap shrink-0"
-        >
-          <MessageCircle className="h-4 w-4" />
-          <span>Chat on WhatsApp</span>
-        </a>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => window.Tawk_API?.maximize?.()}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#FFE000] hover:bg-[#efd200] text-neutral-950 font-bold text-sm transition-colors whitespace-nowrap shrink-0"
+          >
+            <MessageCircle className="h-4 w-4" />
+            <span>Open Live Chat</span>
+          </button>
+          <a
+            href={getWhatsAppSupportUrl()}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1fb858] text-neutral-950 font-bold text-sm transition-colors whitespace-nowrap shrink-0"
+          >
+            <MessageCircle className="h-4 w-4" />
+            <span>Chat on WhatsApp</span>
+          </a>
+        </div>
       </div>
     </div>
   );
@@ -1341,6 +1351,23 @@ export function ContactPage() {
             >
               Chat on WhatsApp
             </a>
+          </div>
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-stone-200 dark:border-neutral-800 bg-stone-50 dark:bg-neutral-900 p-4">
+            <div className="min-w-0">
+              <div className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                24/7 Live Web Chat
+              </div>
+              <div className="font-semibold text-neutral-900 dark:text-white">
+                Nickel Instant Support
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => window.Tawk_API?.maximize?.()}
+              className="px-3.5 py-2 rounded-lg bg-[#FFE000] hover:bg-[#efd200] text-neutral-950 font-semibold text-xs transition-colors whitespace-nowrap shrink-0"
+            >
+              Open Live Chat
+            </button>
           </div>
           <div className="flex items-center gap-3">
             <Mail className="h-4 w-4 text-neutral-500" />

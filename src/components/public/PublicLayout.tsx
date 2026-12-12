@@ -341,7 +341,7 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
         target="_blank"
         rel="noopener noreferrer"
         aria-label={`WhatsApp Customer Care ${WHATSAPP_SUPPORT_DISPLAY}`}
-        className="fixed bottom-5 right-5 z-40 inline-flex items-center justify-center gap-2 h-11 w-11 sm:w-auto sm:px-4 rounded-xl bg-[#25D366] hover:bg-[#1fb858] text-neutral-950 font-semibold text-xs shadow-lg shadow-black/25 transition-colors whitespace-nowrap"
+        className="fixed bottom-5 left-5 z-40 inline-flex items-center justify-center gap-2 h-11 w-11 sm:w-auto sm:px-4 rounded-xl bg-[#25D366] hover:bg-[#1fb858] text-neutral-950 font-semibold text-xs shadow-lg shadow-black/25 transition-colors whitespace-nowrap"
       >
         <MessageCircle className="h-4 w-4 shrink-0" />
         <span className="hidden sm:inline">WhatsApp Customer Care</span>

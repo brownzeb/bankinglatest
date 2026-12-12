@@ -1053,15 +1053,25 @@ export function CustomerDashboard() {
                         </span>
                       </p>
                     </div>
-                    <a
-                      href={getWhatsAppSupportUrl(account.accountNumber)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1fb858] text-neutral-950 font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
-                    >
-                      <span>Chat on WhatsApp</span>
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
+                    <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => window.Tawk_API?.maximize?.()}
+                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#FFE000] hover:bg-[#efd200] text-neutral-950 font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <MessageCircle className="h-4 w-4" />
+                        <span>Live Chat</span>
+                      </button>
+                      <a
+                        href={getWhatsAppSupportUrl(account.accountNumber)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1fb858] text-neutral-950 font-semibold text-sm transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <span>Chat on WhatsApp</span>
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    </div>
                   </div>
 
                   <div className="rounded-2xl bg-white dark:bg-neutral-900 border border-stone-200 dark:border-neutral-800 p-6 space-y-4">

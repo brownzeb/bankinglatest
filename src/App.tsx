@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { ToastContainer } from './components/ui/ConfirmDialog';
@@ -21,8 +21,40 @@ import {
 import { CustomerDashboard } from './components/dashboard/CustomerDashboard';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 
+declare global {
+  interface Window {
+    Tawk_API?: {
+      onLoad?: () => void;
+      showWidget?: () => void;
+      hideWidget?: () => void;
+      maximize?: () => void;
+      toggle?: () => void;
+    };
+  }
+}
+
 function AppRouter() {
   const { route } = useApp();
+
+  useEffect(() => {
+    const isAdminRoute = route === '/admin' || route === '/admin/login';
+    const applyVisibility = () => {
+      try {
+        if (isAdminRoute) {
+          window.Tawk_API?.hideWidget?.();
+        } else {
+          window.Tawk_API?.showWidget?.();
+        }
+      } catch {
+        // Ignore if widget is still initializing
+      }
+    };
+
+    applyVisibility();
+    if (window.Tawk_API) {
+      window.Tawk_API.onLoad = applyVisibility;
+    }
+  }, [route]);
 
   if (route === '/dashboard') {
     return <CustomerDashboard />;
